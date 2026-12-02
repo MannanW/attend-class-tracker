@@ -27,7 +27,17 @@ Build the first usable release of Attend: a mobile-first, dark-only attendance t
    - Add and run focused tests for the specified formula examples (9/12 = 75% and 0 misses; 6/10 = 6 classes to recover; 18/20 = 4 misses), zero held classes, alternate-week generation, and validity-date boundaries.
    - Run the project's lint and relevant tests, check the latest build diagnostics, and verify the core account-to-attendance flow in the preview.
 
-## Explicitly out of scope
+## Later phases (not included in this approval)
+1. **Phase 1 — this plan:** Auth, onboarding, subjects, manual timetable, window generation, Home, Attendance, and the tests listed above.
+2. **Phase 2:** Calendar, exceptions, exam scopes, baselines, audit history/undo, and recovery-code reset.
+3. **Phase 3:** Timetable screenshot and academic-calendar PDF parsing with editable review screens and manual-entry fallbacks.
+4. **Phase 4:** Chat proposals with explicit confirm/discard before any changes are saved.
+5. **Phase 5:** Public section templates and cloning.
+6. **Phase 6:** Reports, backup/restore, and semester reset.
+7. **Phase 7:** PWA installability, offline cache/queue, and sync-conflict handling.
+8. **Phase 8:** Strict CSP and final security review.
+
+## Explicitly out of scope for Phase 1
 Edge Functions, OCR, chat, offline sync, PWA support, exams, baselines, reports, and any placeholder UI for those features.
 
 ## Technical notes
