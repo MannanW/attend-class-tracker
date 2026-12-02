@@ -1,0 +1,281 @@
+import type { UseMutationResult, UseQueryResult } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useEffect, useRef } from "react";
+
+import type { AttendDataBackend } from "./attend-repository";
+import {
+  createSupabaseAttendBackend,
+  createTimetableRuleAndSync,
+  deleteTimetableRuleAndCleanup,
+  syncWindowInstances,
+  updateTimetableRuleAndSync,
+} from "./attend-repository";
+import type {
+  AttendanceStatus,
+  ClassInstance,
+  SubjectMutationInput,
+  SubjectWithTeachers,
+  TimetableRule,
+  TimetableRuleMutationInput,
+} from "./domain";
+import { getKolkataNowParts } from "./kolkata-date";
+import { getSupabaseBrowserClient } from "./supabase/client";
+
+function getRequiredBackend(): AttendDataBackend {
+  const client = getSupabaseBrowserClient();
+  if (client === null) {
+    throw new Error("Supabase environment variables are not configured.");
+  }
+  return createSupabaseAttendBackend(client);
+}
+
+export function useSubjectsQuery(
+  userId: string | undefined,
+): UseQueryResult<ReadonlyArray<SubjectWithTeachers>> {
+  return useQuery({
+    queryKey: ["subjects", userId],
+    enabled: userId !== undefined,
+    queryFn: () => {
+      if (userId === undefined) {
+        return Promise.resolve([]);
+      }
+      return getRequiredBackend().listSubjectsWithTeachers(userId);
+    },
+  });
+}
+
+export function useTimetableRulesQuery(
+  userId: string | undefined,
+): UseQueryResult<ReadonlyArray<TimetableRule>> {
+  return useQuery({
+    queryKey: ["timetable_rules", userId],
+    enabled: userId !== undefined,
+    queryFn: () => {
+      if (userId === undefined) {
+        return Promise.resolve([]);
+      }
+      return getRequiredBackend().listTimetableRules(userId);
+    },
+  });
+}
+
+export function useClassInstancesQuery(
+  userId: string | undefined,
+): UseQueryResult<ReadonlyArray<ClassInstance>> {
+  return useQuery({
+    queryKey: ["class_instances", userId],
+    enabled: userId !== undefined,
+    queryFn: () => {
+      if (userId === undefined) {
+        return Promise.resolve([]);
+      }
+      return getRequiredBackend().listClassInstances(userId);
+    },
+  });
+}
+
+export function useWindowSyncOnOpen(params: {
+  readonly userId: string | undefined;
+  readonly semStart: string | null;
+  readonly semEnd: string | null;
+  readonly enabled: boolean;
+}): void {
+  const queryClient = useQueryClient();
+  const syncedKeyRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (!params.enabled || params.userId === undefined || params.semStart === null) {
+      return;
+    }
+    const todayKolkata = getKolkataNowParts().date;
+    const key = `${params.userId}:${todayKolkata}:${params.semStart}:${params.semEnd ?? "none"}`;
+    if (syncedKeyRef.current === key) {
+      return;
+    }
+    syncedKeyRef.current = key;
+
+    const backend = getRequiredBackend();
+    const userId = params.userId;
+    const semStart = params.semStart;
+    const semEnd = params.semEnd;
+
+    const run = async (): Promise<void> => {
+      await syncWindowInstances(backend, {
+        userId,
+        semStart,
+        semEnd,
+        todayKolkata,
+      });
+      await queryClient.invalidateQueries({ queryKey: ["class_instances", userId] });
+    };
+    void run();
+  }, [params.enabled, params.semEnd, params.semStart, params.userId, queryClient]);
+}
+
+export function useCreateSubjectMutation(
+  userId: string | undefined,
+): UseMutationResult<SubjectWithTeachers, Error, SubjectMutationInput> {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (input: SubjectMutationInput) => {
+      if (userId === undefined) {
+        return Promise.reject(new Error("Sign in required."));
+      }
+      return getRequiredBackend().createSubject(userId, input);
+    },
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: ["subjects", userId] });
+    },
+  });
+}
+
+export function useUpdateSubjectMutation(
+  userId: string | undefined,
+): UseMutationResult<
+  SubjectWithTeachers,
+  Error,
+  { readonly subjectId: string; readonly input: SubjectMutationInput }
+> {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (vars) => {
+      if (userId === undefined) {
+        return Promise.reject(new Error("Sign in required."));
+      }
+      return getRequiredBackend().updateSubject(userId, vars.subjectId, vars.input);
+    },
+    onSuccess: async () => {
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["subjects", userId] }),
+        queryClient.invalidateQueries({ queryKey: ["class_instances", userId] }),
+      ]);
+    },
+  });
+}
+
+export function useDeleteSubjectMutation(
+  userId: string | undefined,
+): UseMutationResult<void, Error, string> {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async (subjectId: string) => {
+      if (userId === undefined) {
+        throw new Error("Sign in required.");
+      }
+      await getRequiredBackend().deleteSubject(userId, subjectId);
+    },
+    onSuccess: async () => {
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["subjects", userId] }),
+        queryClient.invalidateQueries({ queryKey: ["timetable_rules", userId] }),
+        queryClient.invalidateQueries({ queryKey: ["class_instances", userId] }),
+      ]);
+    },
+  });
+}
+
+export function useCreateTimetableRuleMutation(params: {
+  readonly userId: string | undefined;
+  readonly semStart: string | null;
+  readonly semEnd: string | null;
+}): UseMutationResult<TimetableRule, Error, TimetableRuleMutationInput> {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (input: TimetableRuleMutationInput) => {
+      if (params.userId === undefined || params.semStart === null) {
+        return Promise.reject(new Error("Complete onboarding before adding timetable rules."));
+      }
+      return createTimetableRuleAndSync(getRequiredBackend(), {
+        userId: params.userId,
+        input,
+        semStart: params.semStart,
+        semEnd: params.semEnd,
+        nowParts: getKolkataNowParts(),
+      });
+    },
+    onSuccess: async () => {
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["timetable_rules", params.userId] }),
+        queryClient.invalidateQueries({ queryKey: ["class_instances", params.userId] }),
+      ]);
+    },
+  });
+}
+
+export function useUpdateTimetableRuleMutation(params: {
+  readonly userId: string | undefined;
+  readonly semStart: string | null;
+  readonly semEnd: string | null;
+}): UseMutationResult<
+  TimetableRule,
+  Error,
+  { readonly ruleId: string; readonly input: TimetableRuleMutationInput }
+> {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (vars) => {
+      if (params.userId === undefined || params.semStart === null) {
+        return Promise.reject(new Error("Complete onboarding before updating timetable rules."));
+      }
+      return updateTimetableRuleAndSync(getRequiredBackend(), {
+        userId: params.userId,
+        ruleId: vars.ruleId,
+        input: vars.input,
+        semStart: params.semStart,
+        semEnd: params.semEnd,
+        nowParts: getKolkataNowParts(),
+      });
+    },
+    onSuccess: async () => {
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["timetable_rules", params.userId] }),
+        queryClient.invalidateQueries({ queryKey: ["class_instances", params.userId] }),
+      ]);
+    },
+  });
+}
+
+export function useDeleteTimetableRuleMutation(
+  userId: string | undefined,
+): UseMutationResult<void, Error, string> {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async (ruleId: string) => {
+      if (userId === undefined) {
+        throw new Error("Sign in required.");
+      }
+      await deleteTimetableRuleAndCleanup(getRequiredBackend(), {
+        userId,
+        ruleId,
+        nowParts: getKolkataNowParts(),
+      });
+    },
+    onSuccess: async () => {
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["timetable_rules", userId] }),
+        queryClient.invalidateQueries({ queryKey: ["class_instances", userId] }),
+      ]);
+    },
+  });
+}
+
+export function useMarkAttendanceMutation(
+  userId: string | undefined,
+): UseMutationResult<
+  ClassInstance,
+  Error,
+  { readonly instanceId: string; readonly status: AttendanceStatus }
+> {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (vars) => {
+      if (userId === undefined) {
+        return Promise.reject(new Error("Sign in required."));
+      }
+      return getRequiredBackend().updateInstanceStatus(userId, vars.instanceId, vars.status);
+    },
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: ["class_instances", userId] });
+    },
+  });
+}

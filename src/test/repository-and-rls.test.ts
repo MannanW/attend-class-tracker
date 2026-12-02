@@ -1,0 +1,476 @@
+import { readFileSync } from "node:fs";
+import path from "node:path";
+
+import { describe, expect, it } from "vitest";
+
+import type { AttendDataBackend } from "@/lib/attend-repository";
+import {
+  deleteTimetableRuleAndCleanup,
+  syncWindowInstances,
+  updateTimetableRuleAndSync,
+} from "@/lib/attend-repository";
+import type {
+  AttendanceStatus,
+  ClassInstance,
+  NewClassInstance,
+  OnboardingInput,
+  Profile,
+  SubjectMutationInput,
+  SubjectWithTeachers,
+  TimetableRule,
+  TimetableRuleMutationInput,
+} from "@/lib/domain";
+
+function toPromise<T>(fn: () => T): Promise<T> {
+  return Promise.resolve().then(fn);
+}
+
+class RlsInMemoryDatabase {
+  private readonly profiles = new Map<string, Profile>();
+  private readonly subjects = new Map<string, SubjectWithTeachers>();
+  private readonly rules = new Map<string, TimetableRule>();
+  private readonly instances = new Map<string, ClassInstance>();
+  private sequence = 0;
+
+  private nextId(prefix: string): string {
+    this.sequence += 1;
+    const suffix = String(this.sequence).padStart(12, "0");
+    return `${prefix}-0000-4000-8000-${suffix}`;
+  }
+
+  public asUser(authUserId: string): AttendDataBackend {
+    const assertOwner = (ownerId: string): void => {
+      if (ownerId !== authUserId) {
+        throw new Error("RLS violation: row belongs to another user");
+      }
+    };
+
+    return {
+      getProfile: (userId: string): Promise<Profile | null> =>
+        toPromise(() => {
+          assertOwner(userId);
+          return this.profiles.get(authUserId) ?? null;
+        }),
+
+      saveOnboarding: (
+        userId: string,
+        username: string,
+        input: OnboardingInput,
+      ): Promise<Profile> =>
+        toPromise(() => {
+          assertOwner(userId);
+          const profile: Profile = {
+            id: authUserId,
+            username,
+            program: input.program,
+            semester: input.semester,
+            section: input.section,
+            sem_start: input.sem_start,
+            sem_end: input.sem_end,
+            threshold: 75,
+            danger_margin: 2,
+            onboarding_completed: true,
+          };
+          this.profiles.set(authUserId, profile);
+          return profile;
+        }),
+
+      listSubjectsWithTeachers: (
+        userId: string,
+      ): Promise<ReadonlyArray<SubjectWithTeachers>> =>
+        toPromise(() => {
+          assertOwner(userId);
+          return [...this.subjects.values()].filter((item) => item.user_id === authUserId);
+        }),
+
+      createSubject: (
+        userId: string,
+        input: SubjectMutationInput,
+      ): Promise<SubjectWithTeachers> =>
+        toPromise(() => {
+          assertOwner(userId);
+          const id = this.nextId("aaaaaaaa");
+          const created: SubjectWithTeachers = {
+            id,
+            user_id: authUserId,
+            code: input.code,
+            name: input.name,
+            type: input.type,
+            is_mandatory: input.is_mandatory,
+            counts_as: input.counts_as,
+            color: input.color,
+            teachers: input.teachers.map((name) => ({
+              id: this.nextId("bbbbbbbb"),
+              user_id: authUserId,
+              subject_id: id,
+              name,
+            })),
+          };
+          this.subjects.set(id, created);
+          return created;
+        }),
+
+      updateSubject: (
+        userId: string,
+        subjectId: string,
+        input: SubjectMutationInput,
+      ): Promise<SubjectWithTeachers> =>
+        toPromise(() => {
+          assertOwner(userId);
+          const existing = this.subjects.get(subjectId);
+          if (existing === undefined || existing.user_id !== authUserId) {
+            throw new Error("RLS violation: subject not accessible");
+          }
+          const updated: SubjectWithTeachers = {
+            ...existing,
+            code: input.code,
+            name: input.name,
+            type: input.type,
+            is_mandatory: input.is_mandatory,
+            counts_as: input.counts_as,
+            color: input.color,
+            teachers: input.teachers.map((name) => ({
+              id: this.nextId("bbbbbbbb"),
+              user_id: authUserId,
+              subject_id: subjectId,
+              name,
+            })),
+          };
+          this.subjects.set(subjectId, updated);
+          return updated;
+        }),
+
+      deleteSubject: (userId: string, subjectId: string): Promise<void> =>
+        toPromise(() => {
+          assertOwner(userId);
+          const existing = this.subjects.get(subjectId);
+          if (existing === undefined || existing.user_id !== authUserId) {
+            throw new Error("RLS violation: subject not accessible");
+          }
+          this.subjects.delete(subjectId);
+        }),
+
+      listTimetableRules: (userId: string): Promise<ReadonlyArray<TimetableRule>> =>
+        toPromise(() => {
+          assertOwner(userId);
+          return [...this.rules.values()].filter((rule) => rule.user_id === authUserId);
+        }),
+
+      insertTimetableRule: (
+        userId: string,
+        input: TimetableRuleMutationInput,
+      ): Promise<TimetableRule> =>
+        toPromise(() => {
+          assertOwner(userId);
+          const subject = this.subjects.get(input.subject_id);
+          if (subject === undefined || subject.user_id !== authUserId) {
+            throw new Error("Ownership FK violation: subject belongs to another user");
+          }
+          const id = this.nextId("cccccccc");
+          const created: TimetableRule = {
+            id,
+            user_id: authUserId,
+            subject_id: input.subject_id,
+            day_of_week: input.day_of_week,
+            start_time: input.start_time,
+            end_time: input.end_time,
+            location: input.location,
+            teachers: [...input.teachers],
+            recurrence: input.recurrence,
+            anchor_week_start: input.anchor_week_start,
+            valid_from: input.valid_from,
+            valid_to: input.valid_to,
+          };
+          this.rules.set(id, created);
+          return created;
+        }),
+
+      updateTimetableRule: (
+        userId: string,
+        ruleId: string,
+        input: TimetableRuleMutationInput,
+      ): Promise<TimetableRule> =>
+        toPromise(() => {
+          assertOwner(userId);
+          const existing = this.rules.get(ruleId);
+          if (existing === undefined || existing.user_id !== authUserId) {
+            throw new Error("RLS violation: rule not accessible");
+          }
+          const updated: TimetableRule = {
+            ...existing,
+            subject_id: input.subject_id,
+            day_of_week: input.day_of_week,
+            start_time: input.start_time,
+            end_time: input.end_time,
+            location: input.location,
+            teachers: [...input.teachers],
+            recurrence: input.recurrence,
+            anchor_week_start: input.anchor_week_start,
+            valid_from: input.valid_from,
+            valid_to: input.valid_to,
+          };
+          this.rules.set(ruleId, updated);
+          return updated;
+        }),
+
+      deleteTimetableRule: (userId: string, ruleId: string): Promise<void> =>
+        toPromise(() => {
+          assertOwner(userId);
+          const existing = this.rules.get(ruleId);
+          if (existing === undefined || existing.user_id !== authUserId) {
+            throw new Error("RLS violation: rule not accessible");
+          }
+          this.rules.delete(ruleId);
+          for (const [instanceId, instance] of this.instances.entries()) {
+            if (instance.rule_id === ruleId) {
+              this.instances.set(instanceId, { ...instance, rule_id: null });
+            }
+          }
+        }),
+
+      listClassInstances: (userId: string): Promise<ReadonlyArray<ClassInstance>> =>
+        toPromise(() => {
+          assertOwner(userId);
+          return [...this.instances.values()].filter((item) => item.user_id === authUserId);
+        }),
+
+      listInstancesForRule: (
+        userId: string,
+        ruleId: string,
+      ): Promise<ReadonlyArray<ClassInstance>> =>
+        toPromise(() => {
+          assertOwner(userId);
+          return [...this.instances.values()].filter(
+            (item) => item.user_id === authUserId && item.rule_id === ruleId,
+          );
+        }),
+
+      upsertInstancesIgnoreDuplicates: (
+        candidates: ReadonlyArray<NewClassInstance>,
+      ): Promise<void> =>
+        toPromise(() => {
+          for (const candidate of candidates) {
+            assertOwner(candidate.user_id);
+            const duplicate = [...this.instances.values()].find(
+              (item) =>
+                item.user_id === candidate.user_id &&
+                item.rule_id === candidate.rule_id &&
+                item.date === candidate.date,
+            );
+            if (duplicate !== undefined) {
+              continue;
+            }
+            const id = this.nextId("dddddddd");
+            this.instances.set(id, { id, ...candidate });
+          }
+        }),
+
+      deleteInstancesByIds: (
+        userId: string,
+        instanceIds: ReadonlyArray<string>,
+      ): Promise<void> =>
+        toPromise(() => {
+          assertOwner(userId);
+          for (const id of instanceIds) {
+            const existing = this.instances.get(id);
+            if (existing === undefined || existing.user_id !== authUserId) {
+              throw new Error("RLS violation: class instance not accessible");
+            }
+            this.instances.delete(id);
+          }
+        }),
+
+      updateInstanceStatus: (
+        userId: string,
+        instanceId: string,
+        status: AttendanceStatus,
+      ): Promise<ClassInstance> =>
+        toPromise(() => {
+          assertOwner(userId);
+          const existing = this.instances.get(instanceId);
+          if (existing === undefined || existing.user_id !== authUserId) {
+            throw new Error("RLS violation: class instance not accessible");
+          }
+          const updated: ClassInstance = { ...existing, status };
+          this.instances.set(instanceId, updated);
+          return updated;
+        }),
+    };
+  }
+}
+
+const USER_A = "aaaaaaaa-1111-4111-8111-111111111111";
+const USER_B = "bbbbbbbb-2222-4222-8222-222222222222";
+
+describe("Window generation idempotency, rule edit/delete, and RLS isolation", () => {
+  it("deduplicates concurrent window generation calls without creating duplicate instances", async () => {
+    const db = new RlsInMemoryDatabase();
+    const userA = db.asUser(USER_A);
+
+    const subject = await userA.createSubject(USER_A, {
+      code: "CS301",
+      name: "Operating Systems",
+      type: "theory",
+      is_mandatory: true,
+      counts_as: 1,
+      color: "sky",
+      teachers: ["Dr. Sharma"],
+    });
+
+    await userA.insertTimetableRule(USER_A, {
+      subject_id: subject.id,
+      day_of_week: 2,
+      start_time: "09:00:00",
+      end_time: "10:00:00",
+      location: "LT-2",
+      teachers: ["Dr. Sharma"],
+      recurrence: "every_week",
+      anchor_week_start: "2026-08-31",
+      valid_from: "2026-08-31",
+      valid_to: null,
+    });
+
+    await Promise.all([
+      syncWindowInstances(userA, {
+        userId: USER_A,
+        semStart: "2026-08-31",
+        semEnd: null,
+        todayKolkata: "2026-09-01",
+      }),
+      syncWindowInstances(userA, {
+        userId: USER_A,
+        semStart: "2026-08-31",
+        semEnd: null,
+        todayKolkata: "2026-09-01",
+      }),
+      syncWindowInstances(userA, {
+        userId: USER_A,
+        semStart: "2026-08-31",
+        semEnd: null,
+        todayKolkata: "2026-09-01",
+      }),
+    ]);
+
+    const generated = await userA.listClassInstances(USER_A);
+    expect(generated.map((item) => item.date)).toEqual(["2026-09-01", "2026-09-08"]);
+  });
+
+  it("removes only future pending instances on rule edit and deletion while preserving past and marked rows", async () => {
+    const db = new RlsInMemoryDatabase();
+    const userA = db.asUser(USER_A);
+
+    const subject = await userA.createSubject(USER_A, {
+      code: "CS302",
+      name: "Databases",
+      type: "theory",
+      is_mandatory: true,
+      counts_as: 1,
+      color: "emerald",
+      teachers: ["Prof. Iyer"],
+    });
+
+    const rule = await userA.insertTimetableRule(USER_A, {
+      subject_id: subject.id,
+      day_of_week: 2,
+      start_time: "09:00:00",
+      end_time: "10:00:00",
+      location: "Room 101",
+      teachers: ["Prof. Iyer"],
+      recurrence: "every_week",
+      anchor_week_start: "2026-08-31",
+      valid_from: "2026-08-31",
+      valid_to: null,
+    });
+
+    await syncWindowInstances(userA, {
+      userId: USER_A,
+      semStart: "2026-08-31",
+      semEnd: null,
+      todayKolkata: "2026-09-01",
+    });
+
+    const initial = await userA.listClassInstances(USER_A);
+    const firstTuesday = initial.find((item) => item.date === "2026-09-01");
+    expect(firstTuesday).toBeDefined();
+    if (firstTuesday === undefined) {
+      return;
+    }
+
+    await userA.updateInstanceStatus(USER_A, firstTuesday.id, "present");
+
+    await updateTimetableRuleAndSync(userA, {
+      userId: USER_A,
+      ruleId: rule.id,
+      input: {
+        subject_id: subject.id,
+        day_of_week: 2,
+        start_time: "11:00:00",
+        end_time: "12:00:00",
+        location: "Room 204",
+        teachers: ["Prof. Iyer"],
+        recurrence: "every_week",
+        anchor_week_start: "2026-08-31",
+        valid_from: "2026-08-31",
+        valid_to: null,
+      },
+      semStart: "2026-08-31",
+      semEnd: null,
+      nowParts: { date: "2026-09-02", time: "10:00:00" },
+    });
+
+    const afterEdit = await userA.listClassInstances(USER_A);
+    expect(afterEdit.find((item) => item.date === "2026-09-01")?.start_time).toBe("09:00:00");
+    expect(afterEdit.find((item) => item.date === "2026-09-01")?.status).toBe("present");
+    expect(afterEdit.find((item) => item.date === "2026-09-08")?.start_time).toBe("11:00:00");
+    expect(afterEdit.find((item) => item.date === "2026-09-08")?.location).toBe("Room 204");
+
+    await deleteTimetableRuleAndCleanup(userA, {
+      userId: USER_A,
+      ruleId: rule.id,
+      nowParts: { date: "2026-09-02", time: "10:00:00" },
+    });
+
+    const afterDelete = await userA.listClassInstances(USER_A);
+    expect(afterDelete.map((item) => item.date)).toEqual(["2026-09-01"]);
+    expect(afterDelete[0]?.status).toBe("present");
+  });
+
+  it("isolates rows per user and locks down recovery_codes in SQL migration RLS", async () => {
+    const db = new RlsInMemoryDatabase();
+    const userA = db.asUser(USER_A);
+    const userB = db.asUser(USER_B);
+
+    const subjectA = await userA.createSubject(USER_A, {
+      code: "CS101",
+      name: "Intro",
+      type: "theory",
+      is_mandatory: true,
+      counts_as: 1,
+      color: "sky",
+      teachers: [],
+    });
+
+    await expect(userB.listSubjectsWithTeachers(USER_A)).rejects.toThrow("RLS violation");
+    await expect(
+      userB.updateSubject(USER_B, subjectA.id, {
+        code: "HACK",
+        name: "Tampered",
+        type: "theory",
+        is_mandatory: true,
+        counts_as: 1,
+        color: "rose",
+        teachers: [],
+      }),
+    ).rejects.toThrow("RLS violation");
+
+    const migrationSql = readFileSync(
+      path.resolve(process.cwd(), "supabase/migrations/20261202000001_phase1_schema.sql"),
+      "utf8",
+    );
+    expect(migrationSql).toContain("alter table public.profiles force row level security");
+    expect(migrationSql).toContain("alter table public.recovery_codes force row level security");
+    expect(migrationSql).toContain("revoke all on table public.recovery_codes from anon, authenticated");
+    expect(migrationSql).not.toContain("on public.recovery_codes\n  for select");
+    expect(migrationSql).toContain("unique (user_id, rule_id, date)");
+  });
+});
