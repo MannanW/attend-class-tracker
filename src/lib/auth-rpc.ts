@@ -14,6 +14,16 @@ const AcknowledgeRecoveryCodeInputSchema = z.object({
   accessToken: z.string().min(1),
 });
 
+const VerifyRecoveryCodeInputSchema = z.object({
+  accessToken: z.string().min(1),
+  recoveryCode: z.string().min(1),
+});
+const ResetPasswordInputSchema = z.object({
+  accessToken: z.string().min(1),
+  recoveryCode: z.string().min(1),
+  newPassword: z.string().min(6),
+});
+
 export const checkUsernameAvailabilityFn = createServerFn({ method: "POST" })
   .validator(CheckUsernameInputSchema)
   .handler(async ({ data }) => {
@@ -34,3 +44,4 @@ export const acknowledgeRecoveryCodeFn = createServerFn({ method: "POST" })
     const { acknowledgeRecoveryCodeServer } = await import("../server/recovery-code.server");
     return acknowledgeRecoveryCodeServer(data);
   });
+

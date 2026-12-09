@@ -23,6 +23,8 @@ export function calculateSubjectAttendance(
   subject: {
     readonly is_mandatory: boolean;
     readonly counts_as: number;
+    readonly baseline_held?: number;
+    readonly baseline_attended?: number;
   },
   statuses: ReadonlyArray<AttendanceStatus>,
   dangerMargin: number,
@@ -41,10 +43,16 @@ export function calculateSubjectAttendance(
     }
   }
 
-  if (heldWeighted === 0) {
+  const baselineHeld = Math.max(0, subject.baseline_held ?? 0);
+  const baselineAttended = Math.max(0, Math.min(subject.baseline_attended ?? 0, baselineHeld));
+
+  const totalHeld = heldWeighted + baselineHeld;
+  const totalAttended = attendedWeighted + baselineAttended;
+
+  if (totalHeld === 0) {
     return {
-      attendedWeighted: 0,
-      heldWeighted: 0,
+      attendedWeighted: totalAttended,
+      heldWeighted: totalHeld,
       percentage: null,
       safeMisses: null,
       classesToRecover: null,
@@ -54,15 +62,15 @@ export function calculateSubjectAttendance(
     };
   }
 
-  const percentage = (attendedWeighted / heldWeighted) * 100;
-  const safeMisses = Math.max(0, Math.floor((4 * attendedWeighted) / 3 - heldWeighted));
-  const classesToRecover = Math.max(0, Math.ceil(3 * heldWeighted - 4 * attendedWeighted));
-  const isBelowThreshold = 4 * attendedWeighted < 3 * heldWeighted;
+  const percentage = (totalAttended / totalHeld) * 100;
+  const safeMisses = Math.max(0, Math.floor((4 * totalAttended) / 3 - totalHeld));
+  const classesToRecover = Math.max(0, Math.ceil(3 * totalHeld - 4 * totalAttended));
+  const isBelowThreshold = 4 * totalAttended < 3 * totalHeld;
 
   if (!subject.is_mandatory) {
     return {
-      attendedWeighted,
-      heldWeighted,
+      attendedWeighted: totalAttended,
+      heldWeighted: totalHeld,
       percentage,
       safeMisses,
       classesToRecover,
@@ -78,8 +86,8 @@ export function calculateSubjectAttendance(
     : `You can miss ${safeMisses} more`;
 
   return {
-    attendedWeighted,
-    heldWeighted,
+    attendedWeighted: totalAttended,
+    heldWeighted: totalHeld,
     percentage,
     safeMisses,
     classesToRecover,
@@ -88,3 +96,5 @@ export function calculateSubjectAttendance(
     statusMessage,
   };
 }
+
+

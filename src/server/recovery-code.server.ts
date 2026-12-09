@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 
-import { hash } from "bcryptjs";
+import { compare, hash } from "bcryptjs";
 
 import {
   isValidUsername,
@@ -163,3 +163,78 @@ export async function acknowledgeRecoveryCodeServer(params: {
 
   return { acknowledged: true };
 }
+
+
+/**
+ * Verifies a one-time recovery code against the stored server-side hash.
+ * Does not expose the hash to the client.
+ */
+export type VerifyRecoveryCodeResult = {
+  readonly valid: boolean;
+  readonly userId: string | null;
+};
+
+export async function verifyRecoveryCodeServer(params: {
+  readonly accessToken: string;
+  readonly recoveryCode: string;
+}): Promise<VerifyRecoveryCodeResult> {
+  const adminClient = createSupabaseAdminClient();
+  if (adminClient === null) {
+    throw new Error("SUPABASE_SERVICE_ROLE_KEY is required on the server.");
+  }
+  const { data: userData, error: userError } = await adminClient.auth.getUser(params.accessToken);
+  if (userError !== null || userData.user === null) {
+    throw new Error("Invalid or expired session.");
+  }
+  const { data: codeRow, error: codeError } = await adminClient
+    .from("recovery_codes")
+    .select("user_id, code_hash")
+    .eq("user_id", userData.user.id)
+    .maybeSingle();
+  if (codeError !== null) {
+    throw new Error(`Could not verify recovery code: ${codeError.message}`);
+  }
+  if (codeRow === null || codeRow.code_hash === null) {
+    return { valid: false, userId: null };
+  }
+  const isValid = await compare(params.recoveryCode, codeRow.code_hash);
+  return { valid: isValid, userId: isValid ? userData.user.id : null };
+}
+/**
+ * Resets the user password using a verified one-time recovery code.
+ * Invalidates (rotates) the used recovery code so it cannot be reused.
+ */
+export async function resetPasswordWithRecoveryCodeServer(params: {
+  readonly accessToken: string;
+  readonly recoveryCode: string;
+  readonly newPassword: string;
+}): Promise<{ readonly reset: boolean }> {
+  const adminClient = createSupabaseAdminClient();
+  if (adminClient === null) {
+    throw new Error("SUPABASE_SERVICE_ROLE_KEY is required on the server.");
+  }
+  if (params.newPassword.length < 6) {
+    throw new Error("Password must be at least 6 characters.");
+  }
+  const verification = await verifyRecoveryCodeServer(params);
+  if (!verification.valid || verification.userId === null) {
+    throw new Error("Invalid or expired recovery code.");
+  }
+  const { error: updateError } = await adminClient.auth.admin.updateUser(
+    verification.userId,
+    { password: params.newPassword },
+  );
+  if (updateError !== null) {
+    throw new Error(`Could not reset password: ${updateError.message}`);
+  }
+  // Rotate/invalidate the used recovery code so it cannot be reused.
+  const { error: rotateError } = await adminClient
+    .from("recovery_codes")
+    .update({ code_hash: null })
+    .eq("user_id", verification.userId);
+  if (rotateError !== null) {
+    throw new Error(`Could not invalidate recovery code: ${rotateError.message}`);
+  }
+  return { reset: true };
+}
+
