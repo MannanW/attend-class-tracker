@@ -125,7 +125,7 @@ function RootComponent(): ReactElement {
     <QueryClientProvider client={queryClient}>
       <AuthProvider>
         <Outlet />
-        <Toaster theme="dark" position="top-center" />
+        <Toaster />
       </AuthProvider>
     </QueryClientProvider>
   );

@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 
 import { describe, expect, it } from "vitest";
+import type { z } from "zod";
 
 import type { AttendDataBackend } from "@/lib/attend-repository";
 import {
@@ -17,10 +18,15 @@ import type {
   Profile,
   SubjectMutationInput,
   SubjectWithTeachers,
+  AuditLogData,
+  AuditLogEntry,
+  CalendarEvent,
+  CalendarEventMutationInput,
+  ExceptionMutationInput,
+  ExceptionSchema,
   TimetableRule,
   TimetableRuleMutationInput,
 } from "@/lib/domain";
-
 function toPromise<T>(fn: () => T): Promise<T> {
   return Promise.resolve().then(fn);
 }
@@ -30,6 +36,9 @@ class RlsInMemoryDatabase {
   private readonly subjects = new Map<string, SubjectWithTeachers>();
   private readonly rules = new Map<string, TimetableRule>();
   private readonly instances = new Map<string, ClassInstance>();
+  private readonly calendarEvents = new Map<string, CalendarEvent>();
+  private readonly exceptions = new Map<string, z.infer<typeof ExceptionSchema>>();
+  private readonly auditLog = new Map<string, AuditLogEntry>();
   private sequence = 0;
 
   private nextId(prefix: string): string {
@@ -70,6 +79,7 @@ class RlsInMemoryDatabase {
             threshold: 75,
             danger_margin: 2,
             onboarding_completed: true,
+            tracking_start_date: null,
           };
           this.profiles.set(authUserId, profile);
           return profile;
@@ -99,6 +109,8 @@ class RlsInMemoryDatabase {
             is_mandatory: input.is_mandatory,
             counts_as: input.counts_as,
             color: input.color,
+            baseline_held: input.baseline_held ?? 0,
+            baseline_attended: input.baseline_attended ?? 0,
             teachers: input.teachers.map((name) => ({
               id: this.nextId("bbbbbbbb"),
               user_id: authUserId,
@@ -129,6 +141,8 @@ class RlsInMemoryDatabase {
             is_mandatory: input.is_mandatory,
             counts_as: input.counts_as,
             color: input.color,
+            baseline_held: input.baseline_held ?? 0,
+            baseline_attended: input.baseline_attended ?? 0,
             teachers: input.teachers.map((name) => ({
               id: this.nextId("bbbbbbbb"),
               user_id: authUserId,
@@ -295,9 +309,140 @@ class RlsInMemoryDatabase {
           this.instances.set(instanceId, updated);
           return updated;
         }),
+
+      listCalendarEvents: (userId: string): Promise<ReadonlyArray<CalendarEvent>> =>
+        toPromise(() => {
+          assertOwner(userId);
+          return [...this.calendarEvents.values()].filter((item) => item.user_id === authUserId);
+        }),
+
+      createCalendarEvent: (
+        userId: string,
+        input: CalendarEventMutationInput,
+      ): Promise<CalendarEvent> =>
+        toPromise(() => {
+          assertOwner(userId);
+          const id = this.nextId("aaaaaaaa");
+          const created: CalendarEvent = {
+            id,
+            user_id: authUserId,
+            type: input.type,
+            title: input.title,
+            start_date: input.start_date,
+            end_date: input.end_date,
+            end_tbd: input.end_tbd,
+            suppress_classes: input.suppress_classes,
+            scope: input.scope,
+            scope_target: input.scope_target,
+          };
+          this.calendarEvents.set(id, created);
+          return created;
+        }),
+
+      updateCalendarEvent: (
+        userId: string,
+        eventId: string,
+        input: CalendarEventMutationInput,
+      ): Promise<CalendarEvent> =>
+        toPromise(() => {
+          assertOwner(userId);
+          const existing = this.calendarEvents.get(eventId);
+          if (existing === undefined || existing.user_id !== authUserId) {
+            throw new Error("RLS violation: calendar event not accessible");
+          }
+          const updated: CalendarEvent = { ...existing, ...input };
+          this.calendarEvents.set(eventId, updated);
+          return updated;
+        }),
+
+      deleteCalendarEvent: (userId: string, eventId: string): Promise<void> =>
+        toPromise(() => {
+          assertOwner(userId);
+          this.calendarEvents.delete(eventId);
+        }),
+
+      listExceptions: (userId: string): Promise<ReadonlyArray<z.infer<typeof ExceptionSchema>>> =>
+        toPromise(() => {
+          assertOwner(userId);
+          return [...this.exceptions.values()].filter((item) => item.user_id === authUserId);
+        }),
+
+      createException: (
+        userId: string,
+        input: ExceptionMutationInput,
+      ): Promise<z.infer<typeof ExceptionSchema>> =>
+        toPromise(() => {
+          assertOwner(userId);
+          const id = this.nextId("aaaaaaaa");
+          const created: z.infer<typeof ExceptionSchema> = {
+            id,
+            user_id: authUserId,
+            date: input.date,
+            rule_id: input.rule_id,
+            action: input.action,
+            payload: input.payload,
+            note: input.note,
+            source: input.source,
+          };
+          this.exceptions.set(id, created);
+          return created;
+        }),
+
+      updateException: (
+        userId: string,
+        exceptionId: string,
+        input: ExceptionMutationInput,
+      ): Promise<z.infer<typeof ExceptionSchema>> =>
+        toPromise(() => {
+          assertOwner(userId);
+          const existing = this.exceptions.get(exceptionId);
+          if (existing === undefined || existing.user_id !== authUserId) {
+            throw new Error("RLS violation: exception not accessible");
+          }
+          const updated: z.infer<typeof ExceptionSchema> = { ...existing, ...input };
+          this.exceptions.set(exceptionId, updated);
+          return updated;
+        }),
+
+      deleteException: (userId: string, exceptionId: string): Promise<void> =>
+        toPromise(() => {
+          assertOwner(userId);
+          this.exceptions.delete(exceptionId);
+        }),
+
+      listAuditLog: (userId: string): Promise<ReadonlyArray<AuditLogEntry>> =>
+        toPromise(() => {
+          assertOwner(userId);
+          return [...this.auditLog.values()].filter((item) => item.user_id === authUserId);
+        }),
+
+      writeAuditLog: (
+        userId: string,
+        entity: string,
+        entityId: string,
+        oldData: AuditLogData,
+        newData: AuditLogData,
+        source: string,
+      ): Promise<void> =>
+        toPromise(() => {
+          assertOwner(userId);
+          const id = this.nextId("aaaaaaaa");
+          const entry: AuditLogEntry = {
+            id,
+            user_id: authUserId,
+            entity,
+            entity_id: entityId,
+            old_data: oldData,
+            new_data: newData,
+            source,
+            created_at: new Date().toISOString(),
+          };
+          this.auditLog.set(id, entry);
+        }),
     };
   }
 }
+
 
 const USER_A = "aaaaaaaa-1111-4111-8111-111111111111";
 const USER_B = "bbbbbbbb-2222-4222-8222-222222222222";

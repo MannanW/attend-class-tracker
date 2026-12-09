@@ -7,11 +7,11 @@ import type {
   RecurrenceType,
 
   TimetableRule,
-
+  CalendarEvent,
+  Exception,
 } from "./domain";
 
 import type { KolkataNowParts } from "./kolkata-date";
-import type { CalendarEvent, Exception } from "./domain";
 
 import {
 
@@ -521,19 +521,15 @@ export function isDateSuppressed(events: ReadonlyArray<CalendarEvent>, dateStr: 
 
   for (const event of events) {
 
-    if (!event.suppress_classes) continue;
+    if (!event.suppress_classes) { continue; }
 
-    if (event.scope === "single_day" && event.start_date === dateStr) return true;
+    if (event.scope === "single_day" && event.start_date === dateStr) { return true; }
 
     if (event.scope === "full_period") {
 
       const end = event.end_tbd || event.end_date === null ? null : event.end_date;
 
-      if (end === null || dateStr <= end) {
-
-        if (dateStr >= event.start_date) return true;
-
-      }
+      if ((end === null || dateStr <= end) && dateStr >= event.start_date) { return true; }
 
     }
 
@@ -569,6 +565,29 @@ export function isDateSuppressed(events: ReadonlyArray<CalendarEvent>, dateStr: 
 
  */
 
+/**
+ * Updates a matched instance by index.
+ * @param result - The array of instances.
+ * @param matchingIndex - The index of the instance to update.
+ * @param updater - Function to produce the updated instance.
+ */
+/**
+ * Updates a matched instance by index.
+ * @param result - The array of instances.
+ * @param matchingIndex - The index of the instance to update.
+ * @param updater - Function to produce the updated instance.
+ */
+function updateMatchedInstance(
+  result: Array<NewClassInstance>,
+  matchingIndex: number,
+  updater: (instance: NewClassInstance) => NewClassInstance,
+): void {
+  if (matchingIndex === -1) { return; }
+  const existing = result[matchingIndex];
+  if (existing === undefined) { return; }
+  result[matchingIndex] = updater(existing);
+}
+
 export function applyExceptionsToPlanned(
 
   planned: ReadonlyArray<NewClassInstance>,
@@ -581,7 +600,7 @@ export function applyExceptionsToPlanned(
 
   const ruleById = new Map<string, TimetableRule>();
 
-  for (const rule of rules) ruleById.set(rule.id, rule);
+  for (const rule of rules) { ruleById.set(rule.id, rule); }
 
 
 
@@ -603,7 +622,7 @@ export function applyExceptionsToPlanned(
 
       case "cancel":
 
-        if (matchingIndex !== -1) result.splice(matchingIndex, 1);
+        if (matchingIndex !== -1) { result.splice(matchingIndex, 1); }
 
         break;
 
@@ -611,9 +630,9 @@ export function applyExceptionsToPlanned(
 
       case "extra": {
 
-        const rule = exception.rule_id !== null ? ruleById.get(exception.rule_id) : undefined;
+        const rule = exception.rule_id === null ? undefined : ruleById.get(exception.rule_id);
 
-        if (rule === undefined) break;
+        if (rule !== undefined) {
 
         result.push({
 
@@ -638,26 +657,24 @@ export function applyExceptionsToPlanned(
           source: "extra",
 
         });
-
-        break;
-
       }
+
+      break;
+
+    }
 
 
 
       case "move": {
 
-        if (matchingIndex !== -1) {
+        if (matchingIndex === -1) { break; }
 
-          const payload = exception.payload as { date?: string } | undefined;
+        const payload = exception.payload;
 
-          if (payload?.date !== undefined) {
+        if (payload?.date === undefined) { break; }
 
-            result[matchingIndex] = { ...result[matchingIndex], date: payload.date };
-
-          }
-
-        }
+        const moveDate = payload.date;
+        updateMatchedInstance(result, matchingIndex, (existing) => ({ ...existing, date: moveDate }));
 
         break;
 
@@ -667,17 +684,14 @@ export function applyExceptionsToPlanned(
 
       case "room_change": {
 
-        if (matchingIndex !== -1) {
+        if (matchingIndex === -1) { break; }
 
-          const payload = exception.payload as { location?: string } | undefined;
+        const payload = exception.payload;
 
-          if (payload?.location !== undefined) {
+        if (payload?.location === undefined) { break; }
 
-            result[matchingIndex] = { ...result[matchingIndex], location: payload.location };
-
-          }
-
-        }
+        const roomLocation = payload.location;
+        updateMatchedInstance(result, matchingIndex, (existing) => ({ ...existing, location: roomLocation }));
 
         break;
 
@@ -687,17 +701,14 @@ export function applyExceptionsToPlanned(
 
       case "teacher_change": {
 
-        if (matchingIndex !== -1) {
+        if (matchingIndex === -1) { break; }
 
-          const payload = exception.payload as { teachers?: Array<string> } | undefined;
+        const payload = exception.payload;
 
-          if (payload?.teachers !== undefined) {
+        if (payload?.teachers === undefined) { break; }
 
-            result[matchingIndex] = { ...result[matchingIndex], teachers: [...payload.teachers] };
-
-          }
-
-        }
+        const moveTeachers = payload.teachers;
+        updateMatchedInstance(result, matchingIndex, (existing) => ({ ...existing, teachers: [...moveTeachers] }));
 
         break;
 

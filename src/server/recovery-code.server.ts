@@ -16,6 +16,13 @@ import {
 const RECOVERY_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 const BCRYPT_ROUNDS = 10;
 
+function errorMessage(error: Error | string | null | undefined): string {
+  if (error instanceof Error) {
+    return error.message;
+  }
+  return String(error);
+}
+
 export function generateRecoveryCode(): string {
   const bytes = randomBytes(12);
   const chars: Array<string> = [];
@@ -55,7 +62,7 @@ export async function checkUsernameAvailabilityServer(
       .maybeSingle();
 
     if (error !== null) {
-      throw new Error(`Failed to check username availability: ${error.message}`);
+      throw new Error(`Failed to check username availability: ${errorMessage(error)}`);
     }
     return { valid: true, available: data === null, configured: true };
   }
@@ -69,7 +76,7 @@ export async function checkUsernameAvailabilityServer(
     candidate: normalized,
   });
   if (rpcResponse.error !== null) {
-    throw new Error(`Failed to check username availability: ${rpcResponse.error.message}`);
+    throw new Error(`Failed to check username availability: ${errorMessage(rpcResponse.error)}`);
   }
   return {
     valid: true,
@@ -110,7 +117,7 @@ export async function issueRecoveryCodeForUserServer(params: {
     { onConflict: "id", ignoreDuplicates: true },
   );
   if (profileError !== null) {
-    throw new Error(`Could not initialize user profile: ${profileError.message}`);
+    throw new Error(`Could not initialize user profile: ${errorMessage(profileError)}`);
   }
 
   const { data: existingCodeRow, error: existingCodeError } = await adminClient
@@ -119,7 +126,7 @@ export async function issueRecoveryCodeForUserServer(params: {
     .eq("user_id", user.id)
     .maybeSingle();
   if (existingCodeError !== null) {
-    throw new Error(`Could not check recovery code state: ${existingCodeError.message}`);
+    throw new Error(`Could not check recovery code state: ${errorMessage(existingCodeError)}`);
   }
   if (existingCodeRow !== null) {
     throw new Error("A one-time recovery code has already been issued for this account.");
@@ -133,7 +140,7 @@ export async function issueRecoveryCodeForUserServer(params: {
     code_hash: codeHash,
   });
   if (insertError !== null) {
-    throw new Error(`Could not store recovery code hash: ${insertError.message}`);
+    throw new Error(`Could not store recovery code hash: ${errorMessage(insertError)}`);
   }
 
   return { recoveryCode };
@@ -158,7 +165,7 @@ export async function acknowledgeRecoveryCodeServer(params: {
     .eq("user_id", userData.user.id);
 
   if (error !== null) {
-    throw new Error(`Could not record recovery code acknowledgment: ${error.message}`);
+    throw new Error(`Could not record recovery code acknowledgment: ${errorMessage(error)}`);
   }
 
   return { acknowledged: true };
@@ -192,17 +199,23 @@ export async function verifyRecoveryCodeServer(params: {
     .eq("user_id", userData.user.id)
     .maybeSingle();
   if (codeError !== null) {
-    throw new Error(`Could not verify recovery code: ${codeError.message}`);
+    throw new Error(`Could not verify recovery code: ${errorMessage(codeError)}`);
   }
   if (codeRow === null || codeRow.code_hash === null) {
     return { valid: false, userId: null };
   }
-  const isValid = await compare(params.recoveryCode, codeRow.code_hash);
+  const isValid = await compare(params.recoveryCode, String(codeRow.code_hash ?? ""));
   return { valid: isValid, userId: isValid ? userData.user.id : null };
 }
 /**
  * Resets the user password using a verified one-time recovery code.
  * Invalidates (rotates) the used recovery code so it cannot be reused.
+ *
+ * @param params - The password reset parameters.
+ * @param params.accessToken - The user's Supabase access token.
+ * @param params.recoveryCode - The one-time recovery code.
+ * @param params.newPassword - The new password to set.
+ * @returns Whether the password was reset successfully.
  */
 export async function resetPasswordWithRecoveryCodeServer(params: {
   readonly accessToken: string;
@@ -220,12 +233,12 @@ export async function resetPasswordWithRecoveryCodeServer(params: {
   if (!verification.valid || verification.userId === null) {
     throw new Error("Invalid or expired recovery code.");
   }
-  const { error: updateError } = await adminClient.auth.admin.updateUser(
+  const { error: updateError } = await adminClient.auth.admin.updateUserById(
     verification.userId,
     { password: params.newPassword },
   );
   if (updateError !== null) {
-    throw new Error(`Could not reset password: ${updateError.message}`);
+    throw new Error(`Could not reset password: ${errorMessage(updateError)}`);
   }
   // Rotate/invalidate the used recovery code so it cannot be reused.
   const { error: rotateError } = await adminClient
@@ -233,7 +246,7 @@ export async function resetPasswordWithRecoveryCodeServer(params: {
     .update({ code_hash: null })
     .eq("user_id", verification.userId);
   if (rotateError !== null) {
-    throw new Error(`Could not invalidate recovery code: ${rotateError.message}`);
+    throw new Error(`Could not invalidate recovery code: ${errorMessage(rotateError)}`);
   }
   return { reset: true };
 }

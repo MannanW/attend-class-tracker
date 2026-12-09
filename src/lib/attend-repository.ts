@@ -15,6 +15,7 @@ import type {
 
 
   AuditLogData,
+  AuditLogEntry,
 
   AttendanceStatus,
 
@@ -32,7 +33,6 @@ import type {
 
 
 
-  Exception,
 
 
 
@@ -328,7 +328,7 @@ export interface AttendDataBackend {
 
 
 
-  listExceptions(userId: string): Promise<ReadonlyArray<Exception>>;
+  listExceptions(userId: string): Promise<ReadonlyArray<z.infer<typeof ExceptionSchema>>>;
 
 
 
@@ -344,7 +344,7 @@ export interface AttendDataBackend {
 
 
 
-  ): Promise<Exception>;
+  ): Promise<z.infer<typeof ExceptionSchema>>;
 
 
 
@@ -364,7 +364,7 @@ export interface AttendDataBackend {
 
 
 
-  ): Promise<Exception>;
+  ): Promise<z.infer<typeof ExceptionSchema>>;
 
 
 
@@ -2368,7 +2368,7 @@ export function createSupabaseAttendBackend(client: SupabaseClient): AttendDataB
 
 
 
-    async listExceptions(userId: string): Promise<ReadonlyArray<Exception>> {
+    async listExceptions(userId: string): Promise<ReadonlyArray<z.infer<typeof ExceptionSchema>>> {
 
 
 
@@ -2404,7 +2404,7 @@ export function createSupabaseAttendBackend(client: SupabaseClient): AttendDataB
 
 
 
-    ): Promise<Exception> {
+    ): Promise<z.infer<typeof ExceptionSchema>> {
 
 
 
@@ -2488,7 +2488,7 @@ export function createSupabaseAttendBackend(client: SupabaseClient): AttendDataB
 
 
 
-    ): Promise<Exception> {
+    ): Promise<z.infer<typeof ExceptionSchema>> {
 
 
 

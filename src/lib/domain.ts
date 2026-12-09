@@ -1719,6 +1719,8 @@ export type SubjectMutationInput = {
 
 
   readonly teachers: ReadonlyArray<string>;
+  readonly baseline_held?: number;
+  readonly baseline_attended?: number;
 
 
 
@@ -1990,7 +1992,9 @@ export const ExceptionSchema = z.object({
 
 
 
-export type Exception = z.infer<typeof ExceptionSchema>;
+export type Exception = z.infer<typeof ExceptionSchema> & {
+  readonly payload: { date?: string; location?: string; teachers?: Array<string> };
+};
 
 
 

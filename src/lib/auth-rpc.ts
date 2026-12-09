@@ -45,3 +45,15 @@ export const acknowledgeRecoveryCodeFn = createServerFn({ method: "POST" })
     return acknowledgeRecoveryCodeServer(data);
   });
 
+export const verifyRecoveryCodeFn = createServerFn({ method: "POST" })
+  .validator(VerifyRecoveryCodeInputSchema)
+  .handler(async ({ data }) => {
+    const { verifyRecoveryCodeServer } = await import("../server/recovery-code.server");
+    return verifyRecoveryCodeServer(data);
+});
+export const resetPasswordWithRecoveryCodeFn = createServerFn({ method: "POST" })
+  .validator(ResetPasswordInputSchema)
+  .handler(async ({ data }) => {
+    const { resetPasswordWithRecoveryCodeServer } = await import("../server/recovery-code.server");
+    return resetPasswordWithRecoveryCodeServer(data);
+});
