@@ -11,7 +11,6 @@ import {
 import { formatError } from "@/lib/utils";
 
 import {
-  createSupabaseAdminClient,
   createSupabaseServerAnonClient,
 } from "./supabase-admin.server";
 
@@ -46,20 +45,6 @@ export async function checkUsernameAvailabilityServer(
   const normalized = normalizeUsername(rawUsername);
   if (!isValidUsername(normalized)) {
     return { valid: false, available: false, configured: true };
-  }
-
-  const adminClient = createSupabaseAdminClient();
-  if (adminClient !== null) {
-    const { data, error } = await adminClient
-      .from("profiles")
-      .select("id")
-      .eq("username", normalized)
-      .maybeSingle();
-
-    if (error !== null) {
-      throw new Error(`Failed to check username availability: ${formatError(error)}`);
-    }
-    return { valid: true, available: data === null, configured: true };
   }
 
   const anonClient = createSupabaseServerAnonClient();
