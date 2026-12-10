@@ -20,7 +20,10 @@ function errorMessage(error: Error | string | null | undefined): string {
   if (error instanceof Error) {
     return error.message;
   }
-  return String(error);
+  if (error !== null) {
+    return error;
+  }
+  return "unknown error";
 }
 
 export function generateRecoveryCode(): string {
@@ -171,7 +174,6 @@ export async function acknowledgeRecoveryCodeServer(params: {
   return { acknowledged: true };
 }
 
-
 /**
  * Verifies a one-time recovery code against the stored server-side hash.
  * Does not expose the hash to the client.
@@ -250,4 +252,3 @@ export async function resetPasswordWithRecoveryCodeServer(params: {
   }
   return { reset: true };
 }
-

@@ -1,10 +1,9 @@
 import type { ReactElement } from "react";
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
-import { Check, Copy, KeyRound, Loader2, ShieldAlert } from "lucide-react";
+import { Check, Copy, KeyRound, Loader2 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
 
-import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -176,9 +175,15 @@ function AuthPage(): ReactElement {
 
     setSubmitting(true);
     try {
-      const availabilityResult = await checkUsernameAvailabilityFn({
-        data: { username: normalizedUsername },
-      });
+      let availabilityResult: { readonly available: boolean };
+      try {
+        availabilityResult = await checkUsernameAvailabilityFn({
+          data: { username: normalizedUsername },
+        });
+      } catch {
+        setFormError("Could not verify username availability right now.");
+        return;
+      }
       if (!availabilityResult.available) {
         setAvailability({ kind: "taken" });
         setFormError("That username is already taken.");
@@ -306,7 +311,7 @@ function AuthPage(): ReactElement {
               }}
             >
               {acknowledging ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
-              <span>Continue to setup</span>
+              <span>Continue</span>
             </Button>
           </CardContent>
         </Card>
@@ -318,43 +323,24 @@ function AuthPage(): ReactElement {
     <div className="flex min-h-screen items-center justify-center bg-background px-4 py-8">
       <div className="w-full max-w-md space-y-4">
         <div className="text-center">
-          <div className="mx-auto mb-3 flex h-10 w-10 items-center justify-center rounded-xl bg-primary/15 text-base font-bold text-primary ring-1 ring-primary/30">
-            A
-          </div>
+          <div className="mx-auto mb-3 flex h-10 w-10 items-center justify-center rounded-xl bg-primary/15 text-base font-bold text-primary ring-1 ring-primary/30">A</div>
           <h1 className="text-2xl font-semibold tracking-tight text-foreground">Attend</h1>
-          <p className="mt-1 text-sm text-muted-foreground">
-            Track classes, stay above 75%, zero clutter.
-          </p>
+          <p className="mt-1 text-sm text-muted-foreground">Track classes, stay above 75%, zero clutter.</p>
         </div>
-
-        {configured ? null : (
-          <Alert variant="destructive">
-            <ShieldAlert className="h-4 w-4" />
-            <AlertTitle>Supabase not configured</AlertTitle>
-            <AlertDescription className="text-xs">
-              Add <code>VITE_SUPABASE_URL</code>, <code>VITE_SUPABASE_ANON_KEY</code>, and{" "}
-              <code>SUPABASE_SERVICE_ROLE_KEY</code> to <code>.env</code> (see{" "}
-              <code>.env.example</code>) and apply the SQL migration in{" "}
-              <code>supabase/migrations/</code>.
-            </AlertDescription>
-          </Alert>
-        )}
-
-        <Card className="border-border bg-card">
-          <CardHeader className="pb-3">
-            <Tabs
-              value={mode}
-              onValueChange={(nextValue) => {
-                setMode(nextValue === "signup" ? "signup" : "signin");
-                setFormError(null);
-              }}
-            >
+        <div className="rounded-xl border text-card-foreground shadow border-border bg-card">
+          <div className="flex flex-col space-y-1.5 p-6 pb-3">
+            <Tabs value={mode} onValueChange={(value) => {
+              setMode(value === "signin" ? "signin" : "signup");
+            }}>
               <TabsList className="grid w-full grid-cols-2">
-                <TabsTrigger value="signin">Sign in</TabsTrigger>
-                <TabsTrigger value="signup">Create account</TabsTrigger>
+                <TabsTrigger value="signin" className="text-sm font-medium">
+                  Sign in
+                </TabsTrigger>
+                <TabsTrigger value="signup" className="text-sm font-medium">
+                  Create account
+                </TabsTrigger>
               </TabsList>
-
-              <TabsContent value="signin" className="mt-4">
+              <TabsContent value="signin" className="mt-4 ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2">
                 <form
                   onSubmit={(event) => {
                     void handleSignIn(event);
@@ -389,7 +375,7 @@ function AuthPage(): ReactElement {
                   </div>
 
                   {formError === null ? null : (
-                    <p className="text-xs font-medium text-danger">{formError}</p>
+                    <p className="text-xs font-medium text-destructive">{formError}</p>
                   )}
 
                   <Button type="submit" className="w-full" disabled={submitting || !configured}>
@@ -398,8 +384,7 @@ function AuthPage(): ReactElement {
                   </Button>
                 </form>
               </TabsContent>
-
-              <TabsContent value="signup" className="mt-4">
+              <TabsContent value="signup" className="mt-4 ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2">
                 <form
                   onSubmit={(event) => {
                     void handleSignUp(event);
@@ -433,7 +418,7 @@ function AuthPage(): ReactElement {
                       </p>
                     ) : null}
                     {availability.kind === "taken" ? (
-                      <p className="text-xs font-medium text-danger">
+                      <p className="text-xs font-medium text-destructive">
                         @{normalizedUsername} is unavailable
                       </p>
                     ) : null}
@@ -457,7 +442,7 @@ function AuthPage(): ReactElement {
                   </div>
 
                   {formError === null ? null : (
-                    <p className="text-xs font-medium text-danger">{formError}</p>
+                    <p className="text-xs font-medium text-destructive">{formError}</p>
                   )}
 
                   <Button
@@ -476,8 +461,8 @@ function AuthPage(): ReactElement {
                 </form>
               </TabsContent>
             </Tabs>
-          </CardHeader>
-        </Card>
+          </div>
+        </div>
       </div>
     </div>
   );
