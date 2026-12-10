@@ -2,7 +2,7 @@ import type { UseMutationResult, UseQueryResult } from "@tanstack/react-query";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef } from "react";
 
-import type { AttendDataBackend } from "./attend-repository";
+import type { AttendBackend } from "./attend-repository";
 import {
   createSupabaseAttendBackend,
   createTimetableRuleAndSync,
@@ -21,7 +21,7 @@ import type {
 import { getKolkataNowParts } from "./kolkata-date";
 import { getSupabaseBrowserClient } from "./supabase/client";
 
-function getRequiredBackend(): AttendDataBackend {
+function getRequiredBackend(): AttendBackend {
   const client = getSupabaseBrowserClient();
   if (client === null) {
     throw new Error("Supabase environment variables are not configured.");
@@ -279,3 +279,4 @@ export function useMarkAttendanceMutation(
     },
   });
 }
+

@@ -4,7 +4,7 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import type { z } from "zod";
 
-import type { AttendDataBackend } from "@/lib/attend-repository";
+import type { AttendBackend } from "@/lib/attend-repository";
 import {
   deleteTimetableRuleAndCleanup,
   syncWindowInstances,
@@ -47,7 +47,7 @@ class RlsInMemoryDatabase {
     return `${prefix}-0000-4000-8000-${suffix}`;
   }
 
-  public asUser(authUserId: string): AttendDataBackend {
+  public asUser(authUserId: string): AttendBackend {
     const assertOwner = (ownerId: string): void => {
       if (ownerId !== authUserId) {
         throw new Error("RLS violation: row belongs to another user");
@@ -619,3 +619,4 @@ describe("Window generation idempotency, rule edit/delete, and RLS isolation", (
     expect(migrationSql).toContain("unique (user_id, rule_id, date)");
   });
 });
+

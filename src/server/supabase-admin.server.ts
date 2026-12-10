@@ -11,7 +11,7 @@ export function createSupabaseClient(isAdmin: boolean): SupabaseClient | null {
   if (isAdmin && config.serviceRoleKey === null) {
     return null;
   }
-  const key = isAdmin ? config.serviceRoleKey! : config.anonKey;
+  const key = isAdmin ? config.serviceRoleKey ?? config.anonKey : config.anonKey;
   return createClient(config.url, key, {
     auth: {
       persistSession: false,
@@ -20,5 +20,5 @@ export function createSupabaseClient(isAdmin: boolean): SupabaseClient | null {
   });
 }
 
-export const createSupabaseServerAnonClient = () => createSupabaseClient(false);
-export const createSupabaseAdminClient = () => createSupabaseClient(true);
+export const createSupabaseServerAnonClient = (): SupabaseClient | null => createSupabaseClient(false);
+export const createSupabaseAdminClient = (): SupabaseClient | null => createSupabaseClient(true);

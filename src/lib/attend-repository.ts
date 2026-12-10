@@ -156,7 +156,7 @@ import {
 
 
 
-export interface AttendDataBackend {
+export type AttendBackend = {
 
 
 
@@ -588,7 +588,7 @@ function attachTeachersToSubjects(
 
 
 
-export function createSupabaseAttendBackend(client: SupabaseClient): AttendDataBackend {
+export function createSupabaseAttendBackend(client: SupabaseClient): AttendBackend {
 
 
 
@@ -2752,7 +2752,7 @@ export function syncWindowInstances(
 
 
 
-  backend: AttendDataBackend,
+  backend: AttendBackend,
 
 
 
@@ -2924,7 +2924,7 @@ export async function createTimetableRuleAndSync(
 
 
 
-  backend: AttendDataBackend,
+  backend: AttendBackend,
 
 
 
@@ -3056,7 +3056,7 @@ export async function updateTimetableRuleAndSync(
 
 
 
-  backend: AttendDataBackend,
+  backend: AttendBackend,
 
 
 
@@ -3224,7 +3224,7 @@ export async function deleteTimetableRuleAndCleanup(
 
 
 
-  backend: AttendDataBackend,
+  backend: AttendBackend,
 
 
 
@@ -3281,17 +3281,4 @@ export async function deleteTimetableRuleAndCleanup(
 
 
 }
-
-
-
-
-
-
-
-
-
-
-
-
-
 
