@@ -34,6 +34,7 @@ type EditableSubject = {
   readonly name: string;
   readonly type: "theory" | "lab";
   readonly teachers: string;
+  readonly counts_as: number;
 };
 
 type EditableSlot = {
@@ -44,6 +45,8 @@ type EditableSlot = {
   readonly subject_name: string;
   readonly location: string;
   readonly teachers: string;
+  readonly recurrence: "every_week" | "alternate";
+  readonly anchor_week_start: string | null;
 };
 
 
@@ -79,7 +82,7 @@ function TimetableImportPage(): ReactElement {
     initializeFromParsed(stateResult.data);
   } else {
     toast.error("No import data to review.");
-    void navigate({ to: "/timetable" });
+    void void navigate({ to: "/timetable" });
   }
 
   function initializeFromParsed(result: ParsedTimetableResult): void {
@@ -89,6 +92,7 @@ function TimetableImportPage(): ReactElement {
         name: s.name,
         type: s.type,
         teachers: s.teachers.join(", "),
+        counts_as: s.counts_as,
       })),
     );
     setSlots(
@@ -100,6 +104,8 @@ function TimetableImportPage(): ReactElement {
         subject_name: s.subject_name,
         location: s.location,
         teachers: s.teachers.join(", "),
+        recurrence: s.recurrence,
+        anchor_week_start: s.anchor_week_start ?? null,
       })),
     );
   }
@@ -116,23 +122,84 @@ function TimetableImportPage(): ReactElement {
       }
 
       const subjectIdByCode = new Map<string, string>();
-      const subjectIdByCode = new Map<string, string>();
       for (const subject of subjects) {
         if (subject.code.trim().length === 0 || subject.name.trim().length === 0) {
           throw new Error("Every subject needs a code and name.");
         }
       }
+
+      // Create subjects first, then build the code -> id lookup.
       await Promise.all(
         subjects.map(async (subject) => {
-          await Promise.all(
+          const created = await createSubjectMutation.mutateAsync({
+            code: subject.code.trim(),
+            name: subject.name.trim(),
+            type: subject.type,
+            teachers: subject.teachers.split(",").map((t) => t.trim()).filter((t) => t.length > 0),
+            is_mandatory: true,
+            counts_as: subject.counts_as,
+            color: "sky",
+          });
+          subjectIdByCode.set(created.code, created.id);
+        }),
+      );
+
+
+      // Reject same-day overlapping slots before writing anything to Postgres.
+      for (let i = 0; i < slots.length; i += 1) {
+        for (let j = i + 1; j < slots.length; j += 1) {
+          const first = slots[i];
+          const second = slots[j];
+          if (first.day === second.day && first.start_time < second.end_time && second.start_time < first.end_time) {
+            throw new Error("Slots " + first.subject_name + " and " + second.subject_name + " overlap on day " + first.day + ".");
+          }
+        }
+      }
+
+      const ruleIds: Array<string> = [];
+      // Then create timetable rules referencing the created subjects.
+      await Promise.all(
         slots.map(async (slot) => {
           const subjectId = subjectIdByCode.get(slot.subject_code.trim());
           if (subjectId === undefined) {
             throw new Error("Slot references unknown subject " + slot.subject_code + ".");
           }
-  
-      toast.success("Timetable imported.");
-      void void navigate({ to: "/timetable" });
+          const recurrence = slot.recurrence ?? "every_week";
+          const anchorWeekStart =
+            slot.anchor_week_start ??
+            (recurrence === "alternate" ? getMondayOfWeek(semStart) : semStart);
+          const createdRule = await createRuleMutation.mutateAsync({
+            subject_id: subjectId,
+            day_of_week: slot.day,
+            start_time: slot.start_time,
+            end_time: slot.end_time,
+            location: slot.location,
+            teachers: slot.teachers.split(",").map((t) => t.trim()).filter((t) => t.length > 0),
+            recurrence,
+            anchor_week_start: anchorWeekStart,
+            valid_from: semStart,
+            valid_to: semEnd,
+          });
+          ruleIds.push(createdRule.id);
+        }),
+      );
+
+        const allSubjectIds = Array.from(subjectIdByCode.values());
+        await getRequiredBackend().writeAuditLog(
+          ownerId,
+          "timetable_import",
+          crypto.randomUUID(),
+          null,
+          {
+            counts: { subjects: allSubjectIds.length, rules: ruleIds.length },
+            warnings: [],
+            item_ids: { subject_ids: allSubjectIds, rule_ids: ruleIds },
+          },
+          "ocr",
+        );
+
+        toast.success("Timetable imported.");
+        void void navigate({ to: "/timetable" });
     } catch (error) {
       const message = error instanceof Error ? error.message : "Import failed.";
       setErrors([message]);
@@ -352,7 +419,7 @@ function TimetableImportPage(): ReactElement {
       </Card>
 
       <div className="flex items-center justify-between">
-        <Button type="button" variant="outline" size="sm" onClick={() => { void handleRetry(); }} disabled={loading}>
+        <Button type="button" variant="outline" size="sm" onClick={() => { handleRetry(); }} disabled={loading}>
           Retry
         </Button>
         <Button type="button" disabled={loading} onClick={() => { void handleConfirm(); }}>
@@ -362,6 +429,5 @@ function TimetableImportPage(): ReactElement {
     </div>
   );
 }
-
 
 

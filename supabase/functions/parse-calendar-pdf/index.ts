@@ -6,27 +6,19 @@ const corsHeaders = {
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
 };
 
-interface RateEntry {
-  readonly count: number;
-  readonly windowStart: number;
-}
-
-const rateLimits = new Map<string, RateEntry>();
+const ENDPOINT = "parse-calendar-pdf";
+const FILE_KIND = "pdf";
+const AI_KEY_ENV = "AI_PARSE_CALENDAR_PDF_KEY";
+const NOT_CONFIGURED_MSG = "AI provider key not configured: set " + AI_KEY_ENV + " in Edge Function secrets.";
 const RATE_LIMIT_MAX = 10;
 const RATE_LIMIT_WINDOW_MS = 60 * 60 * 1000;
 
-function checkRateLimit(userId: string): { readonly allowed: boolean; readonly remaining: number } {
-  const now = Date.now();
-  const entry = rateLimits.get(userId);
-  if (entry === undefined || now - entry.windowStart > RATE_LIMIT_WINDOW_MS) {
-    rateLimits.set(userId, { count: 1, windowStart: now });
-    return { allowed: true, remaining: RATE_LIMIT_MAX - 1 };
-  }
-  if (entry.count >= RATE_LIMIT_MAX) {
-    return { allowed: false, remaining: 0 };
-  }
-  entry.count += 1;
-  return { allowed: true, remaining: RATE_LIMIT_MAX - entry.count };
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function asString(value: unknown): string | null {
+  return typeof value === "string" ? value : null;
 }
 
 function jsonResponse(body: unknown, status = 200): Response {
@@ -34,6 +26,15 @@ function jsonResponse(body: unknown, status = 200): Response {
     status,
     headers: { ...corsHeaders, "Content-Type": "application/json" },
   });
+}
+
+function arrayBufferToBase64(buffer: ArrayBuffer): string {
+  const bytes = new Uint8Array(buffer);
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += 8192) {
+    binary += String.fromCharCode(...bytes.slice(i, i + 8192));
+  }
+  return btoa(binary);
 }
 
 serve(async (req: Request): Promise<Response> => {
@@ -51,10 +52,12 @@ serve(async (req: Request): Promise<Response> => {
 
   const supabaseUrl = Deno.env.get("SUPABASE_URL");
   const supabaseAnonKey = Deno.env.get("SUPABASE_ANON_KEY");
-  if (supabaseUrl === undefined || supabaseAnonKey === undefined) {
+  const serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
+  if (supabaseUrl === undefined || supabaseAnonKey === undefined || serviceRoleKey === undefined) {
     return jsonResponse({ error: "Server not configured." }, 500);
   }
 
+  // Verify the caller's session with the anon key (JWT).
   const supabase = createClient(supabaseUrl, supabaseAnonKey, {
     global: { headers: { Authorization: authHeader } },
   });
@@ -63,54 +66,66 @@ serve(async (req: Request): Promise<Response> => {
     return jsonResponse({ error: "Invalid or expired session." }, 401);
   }
 
-  const rate = checkRateLimit(user.id);
-  if (!rate.allowed) {
-    return jsonResponse({ error: "Rate limit exceeded. Try again later." }, 429);
-  }
-
-  const aiKey = Deno.env.get("PARSE_CALENDAR_PDF_AI_KEY");
-  if (aiKey === undefined || aiKey.length === 0) {
+  // Per-user rate limit tracked in Postgres via the service role (server-side only).
+  // Requires public.ai_rate_limits (apply via Lovable; see AGENTS.md).
+  let rateCount: number | null = null;
+  try {
+    const windowStart = Math.floor(Date.now() / RATE_LIMIT_WINDOW_MS) * RATE_LIMIT_WINDOW_MS;
+    const serviceClient = createClient(supabaseUrl, serviceRoleKey);
+    const { data: existing } = await serviceClient
+      .from("ai_rate_limits")
+      .select("count")
+      .eq("user_id", user.id)
+      .eq("endpoint", ENDPOINT)
+      .eq("window_start", windowStart)
+      .maybeSingle();
+    const current = existing?.count ?? 0;
+    if (current >= RATE_LIMIT_MAX) {
+      return jsonResponse({ error: "Rate limit exceeded. Try again later." }, 429);
+    }
+    const { error: rateError } = await serviceClient
+      .from("ai_rate_limits")
+      .upsert(
+        { user_id: user.id, endpoint: ENDPOINT, window_start: windowStart, count: current + 1 },
+        { onConflict: "user_id, endpoint, window_start" },
+      );
+    if (rateError !== null) {
+      throw rateError;
+    }
+    rateCount = current + 1;
+  } catch {
     return jsonResponse(
-      { error: "Calendar PDF parsing is not configured on the server. Use manual entry instead." },
+      { error: "Rate-limit tracking is not configured yet. Apply the ai_rate_limits migration via Lovable, then retry." },
       503,
     );
   }
 
-  let pdfBase64: string | null = null;
+  const aiKey = Deno.env.get(AI_KEY_ENV);
+  if (aiKey === undefined || aiKey.length === 0) {
+    return jsonResponse({ error: NOT_CONFIGURED_MSG }, 503);
+  }
+
+  let fileBase64: string | null = null;
   const contentType = req.headers.get("content-type") ?? "";
   if (contentType.includes("multipart/form-data")) {
     const formData = await req.formData();
-    const file = formData.get("pdf");
+    const file = formData.get(FILE_KIND);
     if (file instanceof File) {
       const arrayBuffer = await file.arrayBuffer();
-      pdfBase64 = btoa(String.fromCharCode(...new Uint8Array(arrayBuffer)));
+      fileBase64 = arrayBufferToBase64(arrayBuffer);
     }
   } else {
     const body = await req.json().catch(() => null);
-    if (body && typeof body === "object" && typeof (body as { pdf_base64?: unknown }).pdf_base64 === "string") {
-      pdfBase64 = (body as { pdf_base64: string }).pdf_base64;
+    if (isRecord(body)) {
+      fileBase64 = asString(body.pdf_base64);
     }
   }
-  if (pdfBase64 === null) {
-    return jsonResponse({ error: "No PDF provided." }, 400);
+  if (fileBase64 === null) {
+    return jsonResponse({ error: "No " + FILE_KIND + " provided." }, 400);
   }
 
-  // TODO: Call the AI/PDF-parsing API here using `aiKey` (kept server-side only).
-  // The API must return JSON matching ParsedCalendarResultSchema:
-  // { events: [{ type, title, start_date, end_date|null, end_tbd, suppress_classes, scope, scope_target|null }] }
-  // Exams with unknown end date: { end_date: null, end_tbd: true, suppress_classes: true }.
-  // Normalize dates to Asia/Kolkata YYYY-MM-DD before returning.
-  //
-  // Example provider call (replace with real implementation):
-  // const aiResponse = await fetch("https://api.example.com/parse-calendar-pdf", {
-  //   method: "POST",
-  //   headers: { Authorization: "Bearer " + aiKey, "Content-Type": "application/json" },
-  //   body: JSON.stringify({ pdf_base64 }),
-  // });
-  // const result = await aiResponse.json();
-
   return jsonResponse({
-    error: "AI provider not wired. Set PARSE_CALENDAR_PDF_AI_KEY and implement the provider call.",
+    error: "AI provider not wired. Set " + AI_KEY_ENV + " and implement the provider call.",
     events: [],
   }, 501);
 });

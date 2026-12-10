@@ -2147,6 +2147,9 @@ export const ParsedTimetableSlotSchema = z.object({
   subject_name: z.string().min(1),
   location: z.string().min(1),
   teachers: z.array(z.string()).min(1),
+  recurrence: z.enum(["every_week", "alternate"]).default("every_week"),
+  anchor_week_start: DateOnlyStringSchema.nullable().default(null),
+  merged_periods: z.number().int().min(1).default(1),
 });
 export type ParsedTimetableSlot = z.infer<typeof ParsedTimetableSlotSchema>;
 
@@ -2155,6 +2158,7 @@ export const ParsedTimetableSubjectSchema = z.object({
   name: z.string().min(1),
   type: SubjectTypeSchema,
   teachers: z.array(z.string()).min(1),
+  counts_as: z.number().int().min(1).default(1),
 });
 export type ParsedTimetableSubject = z.infer<typeof ParsedTimetableSubjectSchema>;
 
@@ -2229,7 +2233,64 @@ export function normalizeParsedTimetable(input: z.input<typeof ParsedTimetableRe
  * @param input Raw parsed calendar payload.
  * @returns Validated and normalized calendar result.
  */
-export function normalizeParsedCalendar(input: z.input<typeof ParsedCalendarResultSchema>): ParsedCalendarResult {
-  return ParsedCalendarResultSchema.parse(input);
-}
+const ScopeTargetSchema = z.object({
+  date: DateOnlyStringSchema.optional(),
+  subject_codes: z.array(z.string()).optional(),
+  start_time: TimeStringSchema.optional(),
+  end_time: TimeStringSchema.optional(),
+});
 
+/**
+ * Validates and normalizes a parsed calendar result from an Edge Function.
+ * Dates are Asia/Kolkata YYYY-MM-DD calendar dates.
+ * end_tbd exams run until explicitly ended.
+ * scope_target is normalized per scope: single_day syncs date to start_date;
+ * single_slot requires subject_codes or a valid time range; full_period
+ * allows null or an object.
+ *
+ * @param input Raw parsed calendar payload.
+ * @returns Validated and normalized calendar result.
+ */
+export function normalizeParsedCalendar(input: z.input<typeof ParsedCalendarResultSchema>): ParsedCalendarResult {
+  const parsed = ParsedCalendarResultSchema.parse(input);
+  const normalized = parsed.events.map((event) => {
+    // end_tbd exams run until explicitly ended: end_date null, suppress_classes true.
+    let next = event;
+    if (next.type === "exam" && next.end_tbd) {
+      next = { ...next, end_date: null, end_tbd: true, suppress_classes: true };
+    }
+    // scope_target is normalized per scope: single_day syncs date to start_date;
+    // single_slot requires subject_codes or a valid time range; full_period
+    // allows null or an object.
+    let scopeTarget: z.infer<typeof ScopeTargetSchema> | null = null;
+    if (next.scope === "single_day") {
+      scopeTarget = ScopeTargetSchema.parse({ date: next.start_date });
+    } else if (next.scope === "single_slot") {
+      const parsedTarget = ScopeTargetSchema.safeParse(next.scope_target);
+      if (!parsedTarget.success) {
+        throw new Error("single_slot calendar event needs subject_codes or a valid start_time/end_time in scope_target.");
+      }
+      const hasSubjects = parsedTarget.data.subject_codes !== undefined && parsedTarget.data.subject_codes.length > 0;
+      const hasTime =
+        parsedTarget.data.start_time !== undefined &&
+        parsedTarget.data.end_time !== undefined &&
+        parsedTarget.data.end_time > parsedTarget.data.start_time;
+      if (!hasSubjects && !hasTime) {
+        throw new Error("single_slot calendar event needs subject_codes or a valid start_time/end_time in scope_target.");
+      }
+      scopeTarget = ScopeTargetSchema.parse({
+        ...(parsedTarget.data ?? {}),
+        date: parsedTarget.data?.date ?? next.start_date,
+      });
+    } else if (next.scope_target !== null) {
+      // full_period: scope_target may be null or an object.
+      const parsedTarget = ScopeTargetSchema.safeParse(next.scope_target);
+      if (!parsedTarget.success) {
+        throw new Error("full_period calendar event scope_target must be null or an object.");
+      }
+      scopeTarget = parsedTarget.data;
+    }
+    return { ...next, scope_target: scopeTarget };
+  });
+  return { ...parsed, events: normalized };
+}

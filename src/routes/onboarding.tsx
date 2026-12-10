@@ -253,6 +253,22 @@ function OnboardingPage(): ReactElement {
                 <span>Start tracking</span>
               </Button>
             </form>
+            <div className="space-y-2">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  void navigate({ to: "/timetable" });
+                }}
+                className="w-full"
+              >
+                Import timetable from screenshot
+              </Button>
+              <p className="text-xs text-muted-foreground">
+                Opens Timetable, where you can upload a screenshot and review parsed rules before saving.
+              </p>
+            </div>
           </CardContent>
         </Card>
       </div>

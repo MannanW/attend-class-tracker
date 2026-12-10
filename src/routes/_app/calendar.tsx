@@ -1,4 +1,4 @@
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { ArrowLeft, ArrowRight, Upload } from "lucide-react";
 import { useRef, useState } from "react";
 import type { ReactElement } from "react";
@@ -17,6 +17,7 @@ import {
 } from "@/components/ui/select";
 import { useAuth } from "@/lib/auth-context";
 import { getSupabaseBrowserClient } from "@/lib/supabase/client";
+import { validatePdfFile } from "@/lib/image-utils";
 import type {
   AttendanceStatus,
   AuditLogData,
@@ -145,6 +146,7 @@ function CalendarPage(): ReactElement {
   const [createOpen, setCreateOpen] = useState<boolean>(false);
   const [importing, setImporting] = useState<boolean>(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const navigate = useNavigate();
   const [createDraft, setCreateDraft] = useState<{
     readonly title: string;
     readonly type: CalendarEventType;
@@ -196,7 +198,7 @@ function CalendarPage(): ReactElement {
       await markAttendanceMutation.mutateAsync({ instanceId, status });
       toast.success("Attendance updated");
     } catch (error) {
-      toast.error(formatError(error));
+      toast.error(formatError(error instanceof Error ? error : { message: String(error) }));
     }
   };
 
@@ -219,12 +221,12 @@ function CalendarPage(): ReactElement {
       if (ownerId.length === 0) {
         return;
       }
-        await createEventMutation.mutateAsync({ userId: ownerId, input });
+        await createEventMutation.mutateAsync(input);
         setCreateDraft({ title: "", type: "event", start_date: today, scope: "full_period" });
         setCreateOpen(false);
         toast.success("Event created");
     } catch (error) {
-      toast.error(formatError(error));
+      toast.error(formatError(error instanceof Error ? error : { message: String(error) }));
     }
   };
 
@@ -245,7 +247,7 @@ function CalendarPage(): ReactElement {
         scope: event.scope,
         scope_target: isAuditLogData(event.scope_target) ? event.scope_target : null,
         };
-        await updateEventMutation.mutateAsync({ userId: ownerId, eventId: event.id, input });
+        await updateEventMutation.mutateAsync({ eventId: event.id, input });
         setPendingEndDates(
         Object.fromEntries(Object.entries(pendingEndDates).filter(([key]) => key !== event.id)),
         );
@@ -254,7 +256,7 @@ function CalendarPage(): ReactElement {
       setPendingEndDates(
         Object.fromEntries(Object.entries(pendingEndDates).filter(([key]) => key !== event.id)),
       );
-      toast.error(formatError(error));
+      toast.error(formatError(error instanceof Error ? error : { message: String(error) }));
     }
   };
 
@@ -263,6 +265,7 @@ function CalendarPage(): ReactElement {
   const handleImportCalendar = async (file: File): Promise<void> => {
     setImporting(true);
     try {
+      validatePdfFile(file);
       const client = getSupabaseBrowserClient();
       if (client === null) {
         throw new Error("Supabase is not configured.");
@@ -299,7 +302,7 @@ function CalendarPage(): ReactElement {
         await deleteEventMutation.mutateAsync(event.id);
         toast.success("Event deleted");
     } catch (error) {
-      toast.error(formatError(error));
+      toast.error(formatError(error instanceof Error ? error : { message: String(error) }));
     }
   };
 
@@ -489,7 +492,7 @@ function CalendarPage(): ReactElement {
                       </span>
                       {instance.status === "pending" && (
                         <div className="flex gap-1">
-                          {["present", "absent", "proxy", "cancelled"].map((status) => (
+                          {["present", "absent", "proxy", "cancelled"].map((status: Exclude<AttendanceStatus, "pending">) => (
                             <Button
                               key={status}
                               type="button"

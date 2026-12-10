@@ -30,6 +30,7 @@ type EditableEvent = {
   readonly end_tbd: boolean;
   readonly suppress_classes: boolean;
   readonly scope: "full_period" | "single_day" | "single_slot";
+  readonly scope_target: { readonly date?: string; readonly subject_codes?: string; readonly start_time?: string; readonly end_time?: string } | null;
 };
 
 
@@ -60,15 +61,24 @@ function CalendarImportPage(): ReactElement {
 
   function initializeFromParsed(result: ParsedCalendarResult): void {
     setEvents(
-      result.events.map((e) => ({
-        title: e.title,
-        type: e.type,
-        start_date: e.start_date,
-        end_date: e.end_date,
-        end_tbd: e.end_tbd,
-        suppress_classes: e.suppress_classes,
-        scope: e.scope,
-      })),
+      result.events.map((e) => {
+        const target = e.scope_target ?? {};
+        return {
+          title: e.title,
+          type: e.type,
+          start_date: e.start_date,
+          end_date: e.end_date,
+          end_tbd: e.end_tbd,
+          suppress_classes: e.suppress_classes,
+          scope: e.scope,
+          scope_target: {
+            date: target.date ?? null,
+            subject_codes: Array.isArray(target.subject_codes) ? target.subject_codes.join(", ") : null,
+            start_time: target.start_time ?? null,
+            end_time: target.end_time ?? null,
+          },
+        };
+      }),
     );
   }
 
@@ -84,8 +94,35 @@ function CalendarImportPage(): ReactElement {
           throw new Error("Every event needs a title.");
         }
       }
+      const eventIds: Array<string> = [];
       await Promise.all(
         events.map(async (event) => {
+          let scopeTarget: { readonly date?: string; readonly subject_codes?: string[]; readonly start_time?: string; readonly end_time?: string } | null = null;
+          if (event.scope === "single_day") {
+            scopeTarget = { date: event.start_date };
+          } else if (event.scope === "single_slot") {
+            const target = event.scope_target ?? {};
+            const codes = (target.subject_codes ?? "")
+              .split(",")
+              .map((code) => code.trim())
+              .filter((code) => code.length > 0);
+            const hasTime =
+              target.start_time !== null &&
+              target.start_time !== undefined &&
+              target.end_time !== null &&
+              target.end_time !== undefined &&
+              target.end_time > target.start_time;
+            if (codes.length === 0 && !hasTime) {
+              throw new Error("Single slot event " + event.title + " needs subject codes or a valid time range.");
+            }
+            scopeTarget = {
+              date: target.date ?? event.start_date,
+              ...(codes.length > 0 ? { subject_codes: codes } : {}),
+              ...(hasTime ? { start_time: target.start_time, end_time: target.end_time } : {}),
+            };
+          } else {
+            scopeTarget = event.scope_target ?? null;
+          }
           const created = await createEventMutation.mutateAsync({
             type: event.type,
             title: event.title.trim(),
@@ -94,17 +131,22 @@ function CalendarImportPage(): ReactElement {
             end_tbd: event.end_tbd,
             suppress_classes: event.suppress_classes,
             scope: event.scope,
-            scope_target: null,
+            scope_target: scopeTarget,
           });
-          await getRequiredBackend().writeAuditLog(
-            ownerId,
-            "calendar_events",
-            created.id,
-            null,
-            { title: created.title, type: created.type, start_date: created.start_date, scope: created.scope },
-            "manual",
-          );
+          eventIds.push(created.id);
         }),
+      );
+      await getRequiredBackend().writeAuditLog(
+        ownerId,
+        "calendar_pdf_import",
+        crypto.randomUUID(),
+        null,
+        {
+          counts: { events: eventIds.length },
+          warnings: [],
+          item_ids: { event_ids: eventIds },
+        },
+        "ocr",
       );
       toast.success("Calendar events imported.");
       void navigate({ to: "/calendar" });
@@ -220,6 +262,77 @@ function CalendarImportPage(): ReactElement {
                     </SelectContent>
                   </Select>
                 </div>
+                {event.scope === "single_day" && (
+                  <div className="flex flex-col gap-1">
+                    <Label htmlFor={"event-slot-date-" + index}>Applies on date</Label>
+                    <Input
+                      id={"event-slot-date-" + index}
+                      type="date"
+                      value={event.scope_target?.date ?? event.start_date}
+                      onChange={(eventTarget) => {
+                        const next = [...events];
+                        next[index] = {
+                          ...next[index],
+                          scope_target: { ...(next[index].scope_target ?? {}), date: eventTarget.currentTarget.value },
+                        };
+                        setEvents(next);
+                      }}
+                    />
+                    <p className="text-xs text-muted-foreground">Defaults to the event start date.</p>
+                  </div>
+                )}
+                {event.scope === "single_slot" && (
+                  <div className="grid grid-cols-3 gap-3">
+                    <div className="flex flex-col gap-1">
+                      <Label htmlFor={"event-subjects-" + index}>Subject codes (comma separated)</Label>
+                      <Input
+                        id={"event-subjects-" + index}
+                        value={event.scope_target?.subject_codes ?? ""}
+                        onChange={(eventTarget) => {
+                          const next = [...events];
+                          next[index] = {
+                            ...next[index],
+                            scope_target: { ...(next[index].scope_target ?? {}), subject_codes: eventTarget.currentTarget.value },
+                          };
+                          setEvents(next);
+                        }}
+                      />
+                      <p className="text-xs text-muted-foreground">Leave empty to block all subjects on this date.</p>
+                    </div>
+                    <div className="flex flex-col gap-1">
+                      <Label htmlFor={"event-slot-start-" + index}>Start time</Label>
+                      <Input
+                        id={"event-slot-start-" + index}
+                        type="time"
+                        value={event.scope_target?.start_time ?? ""}
+                        onChange={(eventTarget) => {
+                          const next = [...events];
+                          next[index] = {
+                            ...next[index],
+                            scope_target: { ...(next[index].scope_target ?? {}), start_time: eventTarget.currentTarget.value },
+                          };
+                          setEvents(next);
+                        }}
+                      />
+                    </div>
+                    <div className="flex flex-col gap-1">
+                      <Label htmlFor={"event-slot-end-" + index}>End time</Label>
+                      <Input
+                        id={"event-slot-end-" + index}
+                        type="time"
+                        value={event.scope_target?.end_time ?? ""}
+                        onChange={(eventTarget) => {
+                          const next = [...events];
+                          next[index] = {
+                            ...next[index],
+                            scope_target: { ...(next[index].scope_target ?? {}), end_time: eventTarget.currentTarget.value },
+                          };
+                          setEvents(next);
+                        }}
+                      />
+                    </div>
+                  </div>
+                )}
               </div>
             ))
           )}

@@ -1,5 +1,5 @@
 import type { ReactElement } from "react";
-import { Link, createFileRoute } from "@tanstack/react-router";
+import { Link, createFileRoute, useNavigate } from "@tanstack/react-router";
 import { Clock, MapPin, Pencil, Plus, Repeat, Trash2, Upload, Users } from "lucide-react";
 import { useRef, useState } from "react";
 import { toast } from "sonner";
@@ -96,6 +96,7 @@ function TimetablePage(): ReactElement {
   const [dialogOpen, setDialogOpen] = useState<boolean>(false);
   const [importing, setImporting] = useState<boolean>(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const navigate = useNavigate();
   const [editingRule, setEditingRule] = useState<TimetableRule | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<TimetableRule | null>(null);
 
@@ -243,6 +244,17 @@ function TimetablePage(): ReactElement {
   };
 
   const handleConfirmDelete = async (): Promise<void> => {
+    if (deleteTarget === null) {
+      return;
+    }
+    try {
+      await deleteRuleMutation.mutateAsync(deleteTarget.id);
+      toast.success("Rule deleted (past & marked classes preserved)");
+      setDeleteTarget(null);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Could not delete rule.");
+    }
+  };
 
   const handleImportTimetable = async (file: File): Promise<void> => {
     setImporting(true);
@@ -269,18 +281,6 @@ function TimetablePage(): ReactElement {
       toast.error(message + " Use manual entry instead.");
     } finally {
       setImporting(false);
-    }
-  };
-
-    if (deleteTarget === null) {
-      return;
-    }
-    try {
-      await deleteRuleMutation.mutateAsync(deleteTarget.id);
-      toast.success("Rule deleted (past & marked classes preserved)");
-      setDeleteTarget(null);
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : "Could not delete rule.");
     }
   };
 

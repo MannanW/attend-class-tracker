@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { z } from "zod";
 import {
   normalizeParsedCalendar,
   normalizeParsedTimetable,
@@ -8,7 +9,7 @@ import {
 
 describe("parse-timetable schema validation", () => {
   it("accepts valid slots with merged multi-period cells", () => {
-    const input = {
+    const input: z.input<typeof ParsedTimetableResultSchema> = {
       slots: [
         {
           day: 2,
@@ -39,7 +40,7 @@ describe("parse-timetable schema validation", () => {
   });
 
   it("rejects end_time not after start_time", () => {
-    const input = {
+    const input: z.input<typeof ParsedTimetableResultSchema> = {
       slots: [
         {
           day: 1,
@@ -57,7 +58,7 @@ describe("parse-timetable schema validation", () => {
   });
 
   it("rejects day outside 1-5", () => {
-    const input = {
+    const input: z.input<typeof ParsedTimetableResultSchema> = {
       slots: [
         {
           day: 6,
@@ -75,7 +76,7 @@ describe("parse-timetable schema validation", () => {
   });
 
   it("requires subject_code and subject_name", () => {
-    const input = {
+    const input: z.input<typeof ParsedTimetableResultSchema> = {
       slots: [
         {
           day: 1,
@@ -95,7 +96,7 @@ describe("parse-timetable schema validation", () => {
 
 describe("parse-calendar-pdf schema validation", () => {
   it("accepts valid events including end_tbd exam", () => {
-    const input = {
+    const input: z.input<typeof ParsedCalendarResultSchema> = {
       events: [
         {
           type: "exam",
@@ -126,7 +127,7 @@ describe("parse-calendar-pdf schema validation", () => {
   });
 
   it("rejects invalid event type", () => {
-    const input = {
+    const input: z.input<typeof ParsedCalendarResultSchema> = {
       events: [
         {
           type: "lecture",
@@ -149,6 +150,153 @@ describe("parse-calendar-pdf schema validation", () => {
     expect(parsed.events).toEqual([]);
   });
 });
+
+
+describe("parse-timetable merged multi-period & recurrence", () => {
+  it("defaults merged_periods to 1 and recurrence to every_week", () => {
+    const input: z.input<typeof ParsedTimetableResultSchema> = {
+      slots: [
+        {
+          day: 3,
+          start_time: "10:00",
+          end_time: "11:00",
+          subject_code: "CS101",
+          subject_name: "Programming",
+          location: "Room 1",
+          teachers: ["Dr. Smith"],
+        },
+      ],
+      subjects: [{ code: "CS101", name: "Programming", type: "theory", teachers: ["Dr. Smith"] }],
+    };
+    const result = normalizeParsedTimetable(input);
+    expect(result.slots[0].merged_periods).toBe(1);
+    expect(result.slots[0].recurrence).toBe("every_week");
+    expect(result.slots[0].anchor_week_start).toBeNull();
+  });
+
+  it("preserves merged_periods >= 2 for a multi-period lab cell", () => {
+    const input: z.input<typeof ParsedTimetableResultSchema> = {
+      slots: [
+        {
+          day: 2,
+          start_time: "14:00",
+          end_time: "17:00",
+          subject_code: "PH101",
+          subject_name: "Physics Lab",
+          location: "Lab 4",
+          teachers: ["Dr. Lee"],
+          recurrence: "alternate",
+          anchor_week_start: "2026-01-05",
+          merged_periods: 3,
+        },
+      ],
+      subjects: [{ code: "PH101", name: "Physics Lab", type: "lab", teachers: ["Dr. Lee"] }],
+    };
+    const result = normalizeParsedTimetable(input);
+    expect(result.slots.map((slot) => slot.merged_periods)).toEqual([3]);
+    expect(result.slots.map((slot) => slot.recurrence)).toEqual(["alternate"]);
+    expect(result.slots.map((slot) => slot.anchor_week_start)).toEqual(["2026-01-05"]);
+  });
+});
+
+describe("parse-calendar-pdf scope_target validation", () => {
+  it("syncs single_day scope_target.date to start_date", () => {
+    const input: z.input<typeof ParsedCalendarResultSchema> = {
+      events: [
+        {
+          type: "holiday",
+          title: "Diwali",
+          start_date: "2026-11-01",
+          end_date: "2026-11-01",
+          end_tbd: false,
+          suppress_classes: true,
+          scope: "single_day",
+          scope_target: null,
+        },
+      ],
+    };
+    const result = normalizeParsedCalendar(input);
+    expect(result.events[0].scope_target).toEqual({ date: "2026-11-01" });
+  });
+
+  it("requires single_slot scope_target to have subjects or a time range", () => {
+    const input: z.input<typeof ParsedCalendarResultSchema> = {
+      events: [
+        {
+          type: "exam",
+          title: "Midterm",
+          start_date: "2026-10-01",
+          end_date: null,
+          end_tbd: true,
+          suppress_classes: true,
+          scope: "single_slot",
+          scope_target: { date: "2026-10-01" },
+        },
+      ],
+    };
+    expect(() => normalizeParsedCalendar(input)).toThrow();
+  });
+
+  it("accepts single_slot with subject_codes", () => {
+    const input: z.input<typeof ParsedCalendarResultSchema> = {
+      events: [
+        {
+          type: "exam",
+          title: "Midterm",
+          start_date: "2026-10-01",
+          end_date: null,
+          end_tbd: true,
+          suppress_classes: true,
+          scope: "single_slot",
+          scope_target: { date: "2026-10-01", subject_codes: ["CS101"] },
+        },
+      ],
+    };
+    const result = normalizeParsedCalendar(input);
+    expect(result.events[0].scope_target).toEqual({ date: "2026-10-01", subject_codes: ["CS101"] });
+  });
+
+  it("accepts single_slot with a valid time range", () => {
+    const input: z.input<typeof ParsedCalendarResultSchema> = {
+      events: [
+        {
+          type: "exam",
+          title: "Midterm",
+          start_date: "2026-10-01",
+          end_date: null,
+          end_tbd: true,
+          suppress_classes: true,
+          scope: "single_slot",
+          scope_target: { date: "2026-10-01", start_time: "09:00", end_time: "11:00" },
+        },
+      ],
+    };
+    const result = normalizeParsedCalendar(input);
+    expect(result.events[0].end_tbd).toBe(true);
+    expect(result.events[0].end_date).toBeNull();
+    expect(result.events[0].suppress_classes).toBe(true);
+  });
+
+  it("keeps full_period scope_target null", () => {
+    const input: z.input<typeof ParsedCalendarResultSchema> = {
+      events: [
+        {
+          type: "break",
+          title: "Winter break",
+          start_date: "2026-12-20",
+          end_date: "2027-01-05",
+          end_tbd: false,
+          suppress_classes: true,
+          scope: "full_period",
+          scope_target: null,
+        },
+      ],
+    };
+    const result = normalizeParsedCalendar(input);
+    expect(result.events[0].scope_target).toBeNull();
+  });
+});
+
 
 describe("timetable result schema round-trip", () => {
   it("parses an empty valid result", () => {
