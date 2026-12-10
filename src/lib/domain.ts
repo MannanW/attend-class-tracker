@@ -2185,8 +2185,8 @@ export type ParsedCalendarResult = z.infer<typeof ParsedCalendarResultSchema>;
  * Validates and normalizes a parsed timetable result from an Edge Function.
  * Enforces end_time > start_time per slot and Asia/Kolkata YYYY-MM-DD dates.
  */
-export function normalizeParsedTimetable(result: unknown): ParsedTimetableResult {
-  const parsed = ParsedTimetableResultSchema.parse(result);
+export function normalizeParsedTimetable(input: z.input<typeof ParsedTimetableResultSchema>): ParsedTimetableResult {
+  const parsed = ParsedTimetableResultSchema.parse(input);
   for (const slot of parsed.slots) {
     const start = timeToSeconds(slot.start_time);
     const end = timeToSeconds(slot.end_time);
@@ -2213,6 +2213,7 @@ function timeToSeconds(timeStr: string): number {
  * Validates and normalizes a parsed calendar result from an Edge Function.
  * Dates are Asia/Kolkata YYYY-MM-DD calendar dates.
  */
-export function normalizeParsedCalendar(result: unknown): ParsedCalendarResult {
-  return ParsedCalendarResultSchema.parse(result);
+export function normalizeParsedCalendar(input: z.input<typeof ParsedCalendarResultSchema>): ParsedCalendarResult {
+  return ParsedCalendarResultSchema.parse(input);
 }
+
