@@ -130,38 +130,9 @@ function TimetableImportPage(): ReactElement {
           if (subjectId === undefined) {
             throw new Error("Slot references unknown subject " + slot.subject_code + ".");
           }
-          const anchor = getMondayOfWeek(semStart);
-          await createRuleMutation.mutateAsync({
-            subject_id: subjectId,
-            day_of_week: slot.day,
-            start_time: slot.start_time,
-            end_time: slot.end_time,
-            location: slot.location,
-            teachers: slot.teachers.split(",").map((t) => t.trim()).filter((t) => t.length > 0),
-            recurrence: "every_week",
-            anchor_week_start: anchor,
-            valid_from: semStart,
-            valid_to: semEnd,
-          });
-        }),
-      );
-        const anchor = getMondayOfWeek(semStart);
-        await createRuleMutation.mutateAsync({
-          subject_id: subjectId,
-          day_of_week: slot.day,
-          start_time: slot.start_time,
-          end_time: slot.end_time,
-          location: slot.location,
-          teachers: slot.teachers.split(",").map((t) => t.trim()).filter((t) => t.length > 0),
-          recurrence: "every_week",
-          anchor_week_start: anchor,
-          valid_from: semStart,
-          valid_to: semEnd,
-        });
-      }
-
+  
       toast.success("Timetable imported.");
-      void navigate({ to: "/timetable" });
+      void void navigate({ to: "/timetable" });
     } catch (error) {
       const message = error instanceof Error ? error.message : "Import failed.";
       setErrors([message]);
@@ -172,11 +143,11 @@ function TimetableImportPage(): ReactElement {
   };
 
   const handleRetry = (): void => {
-    void navigate({ to: "/timetable" });
+    void void navigate({ to: "/timetable" });
   };
 
   const handleManual = (): void => {
-    void navigate({ to: "/timetable" });
+    void void navigate({ to: "/timetable" });
   };
 
   return (
