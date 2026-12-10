@@ -15,7 +15,10 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { useAuth } from "@/lib/auth-context";\nimport { getRequiredBackend, useCreateSubjectMutation, useCreateTimetableRuleMutation } from "@/lib/use-attend-data";\nimport type { ParsedTimetableResult } from "@/lib/domain";\nimport { ParsedTimetableResultSchema } from "@/lib/domain";
+import { useAuth } from "@/lib/auth-context";
+import { getRequiredBackend, useCreateSubjectMutation, useCreateTimetableRuleMutation } from "@/lib/use-attend-data";
+import type { ParsedTimetableResult } from "@/lib/domain";
+import { ParsedTimetableResultSchema } from "@/lib/domain";
 import { getMondayOfWeek } from "@/lib/kolkata-date";
 
 const WEEKDAY_OPTIONS: ReadonlyArray<{ readonly label: string; readonly value: number }> = [
@@ -72,7 +75,12 @@ function TimetableImportPage(): ReactElement {
   });
 
   const stateResult = ImportStateSchema.safeParse(location.state);
-  if (stateResult.success) {\n    initializeFromParsed(stateResult.data);\n  } else {\n    toast.error("No import data to review.");\n    navigate({ to: "/timetable" });\n  }
+  if (stateResult.success) {
+    initializeFromParsed(stateResult.data);
+  } else {
+    toast.error("No import data to review.");
+    void navigate({ to: "/timetable" });
+  }
 
   function initializeFromParsed(result: ParsedTimetableResult): void {
     setSubjects(
@@ -108,35 +116,35 @@ function TimetableImportPage(): ReactElement {
       }
 
       const subjectIdByCode = new Map<string, string>();
+      const subjectIdByCode = new Map<string, string>();
       for (const subject of subjects) {
         if (subject.code.trim().length === 0 || subject.name.trim().length === 0) {
           throw new Error("Every subject needs a code and name.");
         }
-        const created = await createSubjectMutation.mutateAsync({
-          code: subject.code.trim(),
-          name: subject.name.trim(),
-          type: subject.type,
-          is_mandatory: true,
-          counts_as: 1,
-          color: "sky",
-          teachers: subject.teachers.split(",").map((t) => t.trim()).filter((t) => t.length > 0),
-        });
-        subjectIdByCode.set(subject.code.trim(), created.id);
-        await getRequiredBackend().writeAuditLog(
-          ownerId,
-          "subjects",
-          created.id,
-          null,
-          { code: created.code, name: created.name, type: created.type },
-          "manual",
-        );
       }
-
-      for (const slot of slots) {
-        const subjectId = subjectIdByCode.get(slot.subject_code.trim());
-        if (subjectId === undefined) {
-          throw new Error('Slot references unknown subject "' + slot.subject_code + '".');
-        }
+      await Promise.all(
+        subjects.map(async (subject) => {
+          await Promise.all(
+        slots.map(async (slot) => {
+          const subjectId = subjectIdByCode.get(slot.subject_code.trim());
+          if (subjectId === undefined) {
+            throw new Error("Slot references unknown subject " + slot.subject_code + ".");
+          }
+          const anchor = getMondayOfWeek(semStart);
+          await createRuleMutation.mutateAsync({
+            subject_id: subjectId,
+            day_of_week: slot.day,
+            start_time: slot.start_time,
+            end_time: slot.end_time,
+            location: slot.location,
+            teachers: slot.teachers.split(",").map((t) => t.trim()).filter((t) => t.length > 0),
+            recurrence: "every_week",
+            anchor_week_start: anchor,
+            valid_from: semStart,
+            valid_to: semEnd,
+          });
+        }),
+      );
         const anchor = getMondayOfWeek(semStart);
         await createRuleMutation.mutateAsync({
           subject_id: subjectId,
@@ -153,7 +161,7 @@ function TimetableImportPage(): ReactElement {
       }
 
       toast.success("Timetable imported.");
-      navigate({ to: "/timetable" });
+      void navigate({ to: "/timetable" });
     } catch (error) {
       const message = error instanceof Error ? error.message : "Import failed.";
       setErrors([message]);
@@ -164,11 +172,11 @@ function TimetableImportPage(): ReactElement {
   };
 
   const handleRetry = (): void => {
-    navigate({ to: "/timetable" });
+    void navigate({ to: "/timetable" });
   };
 
   const handleManual = (): void => {
-    navigate({ to: "/timetable" });
+    void navigate({ to: "/timetable" });
   };
 
   return (
@@ -373,10 +381,10 @@ function TimetableImportPage(): ReactElement {
       </Card>
 
       <div className="flex items-center justify-between">
-        <Button type="button" variant="outline" size="sm" onClick={handleRetry} disabled={loading}>
+        <Button type="button" variant="outline" size="sm" onClick={() => { void handleRetry(); }} disabled={loading}>
           Retry
         </Button>
-        <Button type="button" disabled={loading} onClick={handleConfirm}>
+        <Button type="button" disabled={loading} onClick={() => { void handleConfirm(); }}>
           {loading ? "Importing..." : "Confirm import"}
         </Button>
       </div>

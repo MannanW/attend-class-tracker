@@ -2185,6 +2185,28 @@ export type ParsedCalendarResult = z.infer<typeof ParsedCalendarResultSchema>;
  * Validates and normalizes a parsed timetable result from an Edge Function.
  * Enforces end_time > start_time per slot and Asia/Kolkata YYYY-MM-DD dates.
  */
+/**
+ * Converts an HH:mm[:ss] time string to total seconds.
+ *
+ * @param timeStr Time string in HH:mm or HH:mm:ss format.
+ * @returns Total seconds since midnight.
+ */
+function timeToSeconds(timeStr: string): number {
+  const parts = timeStr.split(":");
+  return (
+    Number(parts[0]) * 3600 +
+    Number(parts[1]) * 60 +
+    (Number(parts[2]) || 0)
+  );
+}
+
+/**
+ * Validates and normalizes a parsed timetable result from an Edge Function.
+ * Enforces end_time > start_time per slot and Asia/Kolkata YYYY-MM-DD dates.
+ *
+ * @param input Raw parsed timetable payload.
+ * @returns Validated and normalized timetable result.
+ */
 export function normalizeParsedTimetable(input: z.input<typeof ParsedTimetableResultSchema>): ParsedTimetableResult {
   const parsed = ParsedTimetableResultSchema.parse(input);
   for (const slot of parsed.slots) {
@@ -2198,20 +2220,14 @@ export function normalizeParsedTimetable(input: z.input<typeof ParsedTimetableRe
     }
   }
   return parsed;
-
-function timeToSeconds(timeStr: string): number {
-  const parts = timeStr.split(":");
-  return (
-    Number(parts[0]) * 3600 +
-    Number(parts[1]) * 60 +
-    (Number(parts[2]) || 0)
-  );
-}
 }
 
 /**
  * Validates and normalizes a parsed calendar result from an Edge Function.
  * Dates are Asia/Kolkata YYYY-MM-DD calendar dates.
+ *
+ * @param input Raw parsed calendar payload.
+ * @returns Validated and normalized calendar result.
  */
 export function normalizeParsedCalendar(input: z.input<typeof ParsedCalendarResultSchema>): ParsedCalendarResult {
   return ParsedCalendarResultSchema.parse(input);

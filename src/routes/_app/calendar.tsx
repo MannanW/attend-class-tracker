@@ -1,4 +1,4 @@
-import { createFileRoute, useNavigate } from "@tanstack/react-router";
+import { createFileRoute } from "@tanstack/react-router";
 import { ArrowLeft, ArrowRight, Upload } from "lucide-react";
 import { useRef, useState } from "react";
 import type { ReactElement } from "react";
@@ -27,8 +27,7 @@ import type {
   ClassInstance,
   SubjectWithTeachers,
 } from "@/lib/domain";
-import { ParsedCalendarResultSchema } from "@/lib/domain";
-import { getSubjectColorToken } from "@/lib/domain";
+import { ParsedCalendarResultSchema, getSubjectColorToken } from "@/lib/domain";
 import {
   addDays,
   daysBetween,
@@ -269,7 +268,7 @@ function CalendarPage(): ReactElement {
         throw new Error("Supabase is not configured.");
       }
       const arrayBuffer = await file.arrayBuffer();
-      const base64 = btoa(String.fromCharCode(...new Uint8Array(arrayBuffer)));
+      const base64 = btoa(String.fromCodePoint(...new Uint8Array(arrayBuffer)));
       const { data, error } = await client.functions.invoke("parse-calendar-pdf", {
         body: { pdf_base64: base64 },
       });
@@ -339,7 +338,7 @@ function CalendarPage(): ReactElement {
                   <div className="flex-1">
                     <p className="text-xs">{exam.title}</p>
                     <p className="text-[10px] text-muted-foreground">
-                      Started {formatShortDate(exam.start_date)} · {daysActive} days ago
+                      Started {formatShortDate(exam.start_date)} Ãƒâ€šÃ‚Â· {daysActive} days ago
                     </p>
                   </div>
                   <div className="flex items-center gap-2">
@@ -441,7 +440,7 @@ function CalendarPage(): ReactElement {
                 ) : null}
                 {eventsForDate.length > 0 && classesForDate.length === 0 ? (
                   <span className="h-1.5 w-1.5 rounded-full bg-border text-[10px] leading-none flex items-center justify-center text-muted-foreground">
-                    ·
+                    Ãƒâ€šÃ‚Â·
                   </span>
                 ) : null}
               </div>
@@ -483,7 +482,7 @@ function CalendarPage(): ReactElement {
                       <span className="flex-1 text-xs">{subject?.name ?? "Subject"}</span>
                       <span className="text-xs text-muted-foreground">{instance.location}</span>
                       <span className="text-xs text-muted-foreground">
-                        {instance.teachers.join(", ") || "—"}
+                        {instance.teachers.join(", ") || "ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â"}
                       </span>
                       <span className={cn("text-xs border rounded-full px-2 py-0.5", statusChipClass(instance.status))}>
                         {instance.status}
@@ -522,7 +521,7 @@ function CalendarPage(): ReactElement {
                       <p className="text-sm">{event.title}</p>
                       <p className="text-xs text-muted-foreground">
                         {event.type}
-                        {event.end_date === null ? "" : ` · ${formatShortDate(event.end_date)}`}
+                        {event.end_date === null ? "" : ` Ãƒâ€šÃ‚Â· ${formatShortDate(event.end_date)}`}
                       </p>
                     </div>
                     <Button

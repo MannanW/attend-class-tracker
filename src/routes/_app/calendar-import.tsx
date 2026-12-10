@@ -15,7 +15,10 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { useAuth } from "@/lib/auth-context";\nimport { getRequiredBackend, useCreateCalendarEventMutation } from "@/lib/use-attend-data";\nimport type { ParsedCalendarResult } from "@/lib/domain";\nimport { ParsedCalendarResultSchema } from "@/lib/domain";
+import { useAuth } from "@/lib/auth-context";
+import { getRequiredBackend, useCreateCalendarEventMutation } from "@/lib/use-attend-data";
+import type { ParsedCalendarResult } from "@/lib/domain";
+import { ParsedCalendarResultSchema } from "@/lib/domain";
 
 const ImportStateSchema = z.object({ parsed: ParsedCalendarResultSchema });
 
@@ -48,7 +51,12 @@ function CalendarImportPage(): ReactElement {
   const createEventMutation = useCreateCalendarEventMutation(ownerId.length > 0 ? ownerId : undefined);
 
   const stateResult = ImportStateSchema.safeParse(location.state);
-  if (stateResult.success) {\n    initializeFromParsed(stateResult.data.parsed);\n  } else {\n    toast.error("No import data to review.");\n    navigate({ to: "/calendar" });\n  }
+  if (stateResult.success) {
+    initializeFromParsed(stateResult.data.parsed);
+  } else {
+    toast.error("No import data to review.");
+    void navigate({ to: "/calendar" });
+  }
 
   function initializeFromParsed(result: ParsedCalendarResult): void {
     setEvents(
@@ -75,27 +83,31 @@ function CalendarImportPage(): ReactElement {
         if (event.title.trim().length === 0) {
           throw new Error("Every event needs a title.");
         }
-        const created = await createEventMutation.mutateAsync({
-          type: event.type,
-          title: event.title.trim(),
-          start_date: event.start_date,
-          end_date: event.end_date,
-          end_tbd: event.end_tbd,
-          suppress_classes: event.suppress_classes,
-          scope: event.scope,
-          scope_target: null,
-        });
-        await getRequiredBackend().writeAuditLog(
-          ownerId,
-          "calendar_events",
-          created.id,
-          null,
-          { title: created.title, type: created.type, start_date: created.start_date, scope: created.scope },
-          "manual",
-        );
       }
+      await Promise.all(
+        events.map(async (event) => {
+          const created = await createEventMutation.mutateAsync({
+            type: event.type,
+            title: event.title.trim(),
+            start_date: event.start_date,
+            end_date: event.end_date,
+            end_tbd: event.end_tbd,
+            suppress_classes: event.suppress_classes,
+            scope: event.scope,
+            scope_target: null,
+          });
+          await getRequiredBackend().writeAuditLog(
+            ownerId,
+            "calendar_events",
+            created.id,
+            null,
+            { title: created.title, type: created.type, start_date: created.start_date, scope: created.scope },
+            "manual",
+          );
+        }),
+      );
       toast.success("Calendar events imported.");
-      navigate({ to: "/calendar" });
+      void navigate({ to: "/calendar" });
     } catch (error) {
       const message = error instanceof Error ? error.message : "Import failed.";
       setErrors([message]);
@@ -105,9 +117,13 @@ function CalendarImportPage(): ReactElement {
     }
   };
 
-  const handleRetry = (): void => {\n    void navigate({ to: "/calendar" });\n  };
+  const handleRetry = (): void => {
+    void navigate({ to: "/calendar" });
+  };
 
-  const handleManual = (): void => {\n    void navigate({ to: "/calendar" });\n  };
+  const handleManual = (): void => {
+    void navigate({ to: "/calendar" });
+  };
 
   return (
     <div className="space-y-4">

@@ -1,5 +1,5 @@
 import type { ReactElement } from "react";
-import { Link, createFileRoute, useNavigate } from "@tanstack/react-router";
+import { Link, createFileRoute } from "@tanstack/react-router";
 import { Clock, MapPin, Pencil, Plus, Repeat, Trash2, Upload, Users } from "lucide-react";
 import { useRef, useState } from "react";
 import { toast } from "sonner";
@@ -42,8 +42,7 @@ import type {
   SubjectWithTeachers,
   TimetableRule,
 } from "@/lib/domain";
-import { ParsedTimetableResultSchema } from "@/lib/domain";
-import { getSubjectColorToken } from "@/lib/domain";
+import { ParsedTimetableResultSchema, getSubjectColorToken } from "@/lib/domain";
 import {
   formatShortDate,
   formatTimeInput,
@@ -198,7 +197,7 @@ function TimetablePage(): ReactElement {
     }
     const parsedWeekday = Number(dayOfWeek);
     if (!Number.isInteger(parsedWeekday) || parsedWeekday < 1 || parsedWeekday > 5) {
-      setFormError("Weekday must be Monday–Friday.");
+      setFormError("Weekday must be MondayÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã¢â‚¬Å“Friday.");
       return;
     }
     if (startTime.length === 0 || endTime.length === 0) {
@@ -253,7 +252,7 @@ function TimetablePage(): ReactElement {
         throw new Error("Supabase is not configured.");
       }
       const arrayBuffer = await file.arrayBuffer();
-      const base64 = btoa(String.fromCharCode(...new Uint8Array(arrayBuffer)));
+      const base64 = btoa(String.fromCodePoint(...new Uint8Array(arrayBuffer)));
       const { data, error } = await client.functions.invoke("parse-timetable", {
         body: { image_base64: base64 },
       });
@@ -306,7 +305,7 @@ function TimetablePage(): ReactElement {
         <div>
           <h1 className="text-lg font-semibold tracking-tight text-foreground">Timetable</h1>
           <p className="text-xs text-muted-foreground">
-            Monday–Friday weekly rules with alternate-week and validity ranges.
+            MondayÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã¢â‚¬Å“Friday weekly rules with alternate-week and validity ranges.
           </p>
         </div>
         <Button
@@ -346,7 +345,7 @@ function TimetablePage(): ReactElement {
       ) : rulesQuery.isLoading ? (
         <Card className="bg-card">
           <CardContent className="p-4 text-xs text-muted-foreground">
-            Loading timetable rules…
+            Loading timetable rulesÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¦
           </CardContent>
         </Card>
       ) : (
@@ -401,7 +400,7 @@ function TimetablePage(): ReactElement {
                               <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
                                 <span className="flex items-center gap-1">
                                   <Clock className="h-3 w-3" />
-                                  {formatTimeLabel(rule.start_time)} –{" "}
+                                  {formatTimeLabel(rule.start_time)} ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã¢â‚¬Å“{" "}
                                   {formatTimeLabel(rule.end_time)}
                                 </span>
                                 {rule.location.length > 0 ? (
@@ -421,9 +420,9 @@ function TimetablePage(): ReactElement {
                                 Valid {formatShortDate(rule.valid_from)}
                                 {rule.valid_to === null
                                   ? " onward"
-                                  : ` → ${formatShortDate(rule.valid_to)}`}
+                                  : ` ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ ${formatShortDate(rule.valid_to)}`}
                                 {rule.recurrence === "alternate"
-                                  ? ` · Anchor Mon ${rule.anchor_week_start}`
+                                  ? ` ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â· Anchor Mon ${rule.anchor_week_start}`
                                   : ""}
                               </p>
                             </div>
@@ -490,7 +489,7 @@ function TimetablePage(): ReactElement {
                 <SelectContent>
                   {subjects.map((subject) => (
                     <SelectItem key={subject.id} value={subject.id}>
-                      {subject.code} — {subject.name}
+                      {subject.code} ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â {subject.name}
                     </SelectItem>
                   ))}
                 </SelectContent>
@@ -663,7 +662,7 @@ function TimetablePage(): ReactElement {
                 Cancel
               </Button>
               <Button type="submit" disabled={saving}>
-                {saving ? "Saving…" : editingRule === null ? "Add rule" : "Save changes"}
+                {saving ? "SavingÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¦" : editingRule === null ? "Add rule" : "Save changes"}
               </Button>
             </DialogFooter>
           </form>
