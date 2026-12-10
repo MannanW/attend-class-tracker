@@ -1,48 +1,41 @@
-import { createServerFn } from '@tanstack/react-start';
-import { z } from 'zod';
+import { createServerFn } from "@tanstack/react-start";
+import { z } from "zod";
 
-import {
-  checkUsernameAvailabilityServer,
-  issueRecoveryCodeForUserServer,
-  acknowledgeRecoveryCodeServer,
-  verifyRecoveryCodeServer,
-  resetPasswordWithRecoveryCodeServer,
-} from '@/server/recovery-code.server';
+export const checkUsernameAvailabilityFn = createServerFn({ method: "POST" })
+  .validator(z.object({ username: z.string() }))
+  .handler(async ({ data }) => {
+    const { checkUsernameAvailabilityServer } = await import("../server/recovery-code.server");
+    return checkUsernameAvailabilityServer(data.username);
+  });
 
-function makeFn<Schema extends z.ZodType, Return>(
-  schema: Schema,
-  handler: (data: z.infer<Schema>) => Promise<Return>,
-) {
-  return createServerFn({ method: 'POST' })
-    .validator(schema)
-    .handler(({ data }) => handler(data));
-}
+export const issueRecoveryCodeFn = createServerFn({ method: "POST" })
+  .validator(z.object({ accessToken: z.string().min(1), username: z.string().min(1) }))
+  .handler(async ({ data }) => {
+    const { issueRecoveryCodeForUserServer } = await import("../server/recovery-code.server");
+    return issueRecoveryCodeForUserServer(data);
+  });
 
-export const checkUsernameAvailabilityFn = makeFn(
-  z.object({ username: z.string() }),
-  (username) => checkUsernameAvailabilityServer(username),
-);
+export const acknowledgeRecoveryCodeFn = createServerFn({ method: "POST" })
+  .validator(z.object({ accessToken: z.string().min(1) }))
+  .handler(async ({ data }) => {
+    const { acknowledgeRecoveryCodeServer } = await import("../server/recovery-code.server");
+    return acknowledgeRecoveryCodeServer(data);
+  });
 
-export const issueRecoveryCodeFn = makeFn(
-  z.object({ accessToken: z.string().min(1), username: z.string().min(1) }),
-  (data) => issueRecoveryCodeForUserServer(data),
-);
+export const verifyRecoveryCodeFn = createServerFn({ method: "POST" })
+  .validator(z.object({ accessToken: z.string().min(1), recoveryCode: z.string().min(1) }))
+  .handler(async ({ data }) => {
+    const { verifyRecoveryCodeServer } = await import("../server/recovery-code.server");
+    return verifyRecoveryCodeServer(data);
+  });
 
-export const acknowledgeRecoveryCodeFn = makeFn(
-  z.object({ accessToken: z.string().min(1) }),
-  (data) => acknowledgeRecoveryCodeServer(data),
-);
-
-export const verifyRecoveryCodeFn = makeFn(
-  z.object({ accessToken: z.string().min(1), recoveryCode: z.string().min(1) }),
-  (data) => verifyRecoveryCodeServer(data),
-);
-
-export const resetPasswordWithRecoveryCodeFn = makeFn(
-  z.object({
+export const resetPasswordWithRecoveryCodeFn = createServerFn({ method: "POST" })
+  .validator(z.object({
     accessToken: z.string().min(1),
     recoveryCode: z.string().min(1),
     newPassword: z.string().min(6),
-  }),
-  (data) => resetPasswordWithRecoveryCodeServer(data),
-);
+  }))
+  .handler(async ({ data }) => {
+    const { resetPasswordWithRecoveryCodeServer } = await import("../server/recovery-code.server");
+    return resetPasswordWithRecoveryCodeServer(data);
+  });
