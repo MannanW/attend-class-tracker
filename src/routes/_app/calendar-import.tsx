@@ -15,12 +15,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { useAuth } from "@/lib/auth-context";
-import { getRequiredBackend } from "@/lib/use-attend-data";
-import type { ParsedCalendarResult } from "@/lib/domain";
-import { ParsedCalendarResultSchema } from "@/lib/domain";
-import { useCreateCalendarEventMutation } from "@/lib/use-attend-data";
-import { formatShortDate } from "@/lib/kolkata-date";
+import { useAuth } from "@/lib/auth-context";\nimport { getRequiredBackend, useCreateCalendarEventMutation } from "@/lib/use-attend-data";\nimport type { ParsedCalendarResult } from "@/lib/domain";\nimport { ParsedCalendarResultSchema } from "@/lib/domain";
 
 const ImportStateSchema = z.object({ parsed: ParsedCalendarResultSchema });
 
@@ -34,17 +29,7 @@ type EditableEvent = {
   readonly scope: "full_period" | "single_day" | "single_slot";
 };
 
-function emptyEvent(): EditableEvent {
-  return {
-    title: "",
-    type: "event",
-    start_date: "",
-    end_date: null,
-    end_tbd: false,
-    suppress_classes: true,
-    scope: "full_period",
-  };
-}
+
 
 export const Route = createFileRoute("/_app/calendar-import")({
   component: CalendarImportPage,
@@ -63,12 +48,7 @@ function CalendarImportPage(): ReactElement {
   const createEventMutation = useCreateCalendarEventMutation(ownerId.length > 0 ? ownerId : undefined);
 
   const stateResult = ImportStateSchema.safeParse(location.state);
-  if (!stateResult.success) {
-    toast.error("No import data to review.");
-    navigate({ to: "/calendar" });
-  } else {
-    initializeFromParsed(stateResult.data.parsed);
-  }
+  if (stateResult.success) {\n    initializeFromParsed(stateResult.data.parsed);\n  } else {\n    toast.error("No import data to review.");\n    navigate({ to: "/calendar" });\n  }
 
   function initializeFromParsed(result: ParsedCalendarResult): void {
     setEvents(
@@ -125,13 +105,9 @@ function CalendarImportPage(): ReactElement {
     }
   };
 
-  const handleRetry = (): void => {
-    navigate({ to: "/calendar" });
-  };
+  const handleRetry = (): void => {\n    void navigate({ to: "/calendar" });\n  };
 
-  const handleManual = (): void => {
-    navigate({ to: "/calendar" });
-  };
+  const handleManual = (): void => {\n    void navigate({ to: "/calendar" });\n  };
 
   return (
     <div className="space-y-4">
@@ -238,7 +214,7 @@ function CalendarImportPage(): ReactElement {
         <p className="text-xs text-muted-foreground">
           Exams with unknown end date: leave end date empty and enable "End TBD".
         </p>
-        <Button type="button" variant="outline" size="sm" onClick={handleRetry} disabled={loading}>
+        <Button type="button" variant="outline" size="sm" onClick={() => { void handleRetry(); }} disabled={loading}>
           Retry
         </Button>
         <Button type="button" disabled={loading} onClick={handleConfirm}>
@@ -248,3 +224,8 @@ function CalendarImportPage(): ReactElement {
     </div>
   );
 }
+
+
+
+
+

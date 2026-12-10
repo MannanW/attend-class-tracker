@@ -15,14 +15,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { useAuth } from "@/lib/auth-context";
-import { getRequiredBackend } from "@/lib/use-attend-data";
-import type { ParsedTimetableResult } from "@/lib/domain";
-import { ParsedTimetableResultSchema } from "@/lib/domain";
-import {
-  useCreateSubjectMutation,
-  useCreateTimetableRuleMutation,
-} from "@/lib/use-attend-data";
+import { useAuth } from "@/lib/auth-context";\nimport { getRequiredBackend, useCreateSubjectMutation, useCreateTimetableRuleMutation } from "@/lib/use-attend-data";\nimport type { ParsedTimetableResult } from "@/lib/domain";\nimport { ParsedTimetableResultSchema } from "@/lib/domain";
 import { getMondayOfWeek } from "@/lib/kolkata-date";
 
 const WEEKDAY_OPTIONS: ReadonlyArray<{ readonly label: string; readonly value: number }> = [
@@ -50,9 +43,7 @@ type EditableSlot = {
   readonly teachers: string;
 };
 
-function emptySubject(): EditableSubject {
-  return { code: "", name: "", type: "theory", teachers: "" };
-}
+
 
 const ImportStateSchema = z.object({ parsed: ParsedTimetableResultSchema });
 
@@ -81,12 +72,7 @@ function TimetableImportPage(): ReactElement {
   });
 
   const stateResult = ImportStateSchema.safeParse(location.state);
-  if (!stateResult.success) {
-    toast.error("No import data to review.");
-    navigate({ to: "/timetable" });
-  } else {
-    initializeFromParsed(stateResult.data);
-  }
+  if (stateResult.success) {\n    initializeFromParsed(stateResult.data);\n  } else {\n    toast.error("No import data to review.");\n    navigate({ to: "/timetable" });\n  }
 
   function initializeFromParsed(result: ParsedTimetableResult): void {
     setSubjects(
@@ -397,3 +383,6 @@ function TimetableImportPage(): ReactElement {
     </div>
   );
 }
+
+
+
