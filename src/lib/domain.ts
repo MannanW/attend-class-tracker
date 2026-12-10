@@ -1944,6 +1944,21 @@ export const CalendarEventSchema = z.object({
 
 
 
+export const CalendarEventSingleSlotSubjectIdsSchema = z.object({
+  subject_ids: z.array(z.string()),
+});
+export type CalendarEventSingleSlotSubjectIds = z.infer<typeof CalendarEventSingleSlotSubjectIdsSchema>;
+
+
+
+export const CalendarEventSingleSlotTimeRangeSchema = z.object({
+  start_time: TimeStringSchema,
+  end_time: TimeStringSchema,
+});
+export type CalendarEventSingleSlotTimeRange = z.infer<typeof CalendarEventSingleSlotTimeRangeSchema>;
+
+
+
 export type CalendarEvent = z.infer<typeof CalendarEventSchema>;
 
 
@@ -2124,3 +2139,80 @@ export type ExceptionMutationInput = {
 
 };
 
+export const ParsedTimetableSlotSchema = z.object({
+  day: z.number().int().min(1).max(5),
+  start_time: TimeStringSchema,
+  end_time: TimeStringSchema,
+  subject_code: z.string().min(1),
+  subject_name: z.string().min(1),
+  location: z.string().min(1),
+  teachers: z.array(z.string()).min(1),
+});
+export type ParsedTimetableSlot = z.infer<typeof ParsedTimetableSlotSchema>;
+
+export const ParsedTimetableSubjectSchema = z.object({
+  code: z.string().min(1),
+  name: z.string().min(1),
+  type: SubjectTypeSchema,
+  teachers: z.array(z.string()).min(1),
+});
+export type ParsedTimetableSubject = z.infer<typeof ParsedTimetableSubjectSchema>;
+
+export const ParsedTimetableResultSchema = z.object({
+  slots: z.array(ParsedTimetableSlotSchema),
+  subjects: z.array(ParsedTimetableSubjectSchema),
+});
+export type ParsedTimetableResult = z.infer<typeof ParsedTimetableResultSchema>;
+
+export const ParsedCalendarEventSchema = z.object({
+  type: CalendarEventTypeSchema,
+  title: z.string().min(1),
+  start_date: DateOnlyStringSchema,
+  end_date: DateOnlyStringSchema.nullable(),
+  end_tbd: z.boolean(),
+  suppress_classes: z.boolean(),
+  scope: CalendarEventScopeSchema,
+  scope_target: z.unknown().nullable(),
+});
+export type ParsedCalendarEvent = z.infer<typeof ParsedCalendarEventSchema>;
+
+export const ParsedCalendarResultSchema = z.object({
+  events: z.array(ParsedCalendarEventSchema),
+});
+export type ParsedCalendarResult = z.infer<typeof ParsedCalendarResultSchema>;
+
+/**
+ * Validates and normalizes a parsed timetable result from an Edge Function.
+ * Enforces end_time > start_time per slot and Asia/Kolkata YYYY-MM-DD dates.
+ */
+export function normalizeParsedTimetable(result: unknown): ParsedTimetableResult {
+  const parsed = ParsedTimetableResultSchema.parse(result);
+  for (const slot of parsed.slots) {
+    const start = timeToSeconds(slot.start_time);
+    const end = timeToSeconds(slot.end_time);
+    if (end <= start) {
+      throw new Error(
+        "Timetable slot " + slot.subject_name + " on day " + slot.day +
+        " has end_time not after start_time.",
+      );
+    }
+  }
+  return parsed;
+
+function timeToSeconds(timeStr: string): number {
+  const parts = timeStr.split(":");
+  return (
+    Number(parts[0]) * 3600 +
+    Number(parts[1]) * 60 +
+    (Number(parts[2]) || 0)
+  );
+}
+}
+
+/**
+ * Validates and normalizes a parsed calendar result from an Edge Function.
+ * Dates are Asia/Kolkata YYYY-MM-DD calendar dates.
+ */
+export function normalizeParsedCalendar(result: unknown): ParsedCalendarResult {
+  return ParsedCalendarResultSchema.parse(result);
+}

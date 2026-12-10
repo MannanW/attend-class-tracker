@@ -1,5 +1,5 @@
-import { Link, useRouterState } from "@tanstack/react-router";
-import { BarChart3, BookOpen, CalendarClock, Home, LogOut } from "lucide-react";
+﻿import { Link, useRouterState } from "@tanstack/react-router";
+import { BarChart3, BookOpen, Calendar, CalendarClock, Home, LogOut } from "lucide-react";
 import type { ReactElement, ReactNode } from "react";
 
 import { Button } from "@/components/ui/button";
@@ -7,7 +7,7 @@ import { useAuth } from "@/lib/auth-context";
 import { cn } from "@/lib/utils";
 
 type NavItem = {
-  readonly to: "/" | "/attendance" | "/subjects" | "/timetable";
+  readonly to: "/" | "/attendance" | "/calendar" | "/subjects" | "/timetable";
   readonly label: string;
   readonly icon: typeof Home;
 };
@@ -16,6 +16,7 @@ const NAV_ITEMS: ReadonlyArray<NavItem> = [
   { to: "/", label: "Home", icon: Home },
   { to: "/attendance", label: "Attendance", icon: BarChart3 },
   { to: "/subjects", label: "Subjects", icon: BookOpen },
+  { to: "/calendar", label: "Calendar", icon: Calendar },
   { to: "/timetable", label: "Timetable", icon: CalendarClock },
 ];
 
@@ -35,9 +36,9 @@ export function AppShell({ children }: { readonly children: ReactNode }): ReactE
               <p className="text-sm font-semibold leading-none tracking-tight">Attend</p>
               {profile !== null && profile.program !== null ? (
                 <p className="mt-0.5 text-[11px] text-muted-foreground">
-                  @{profile.username} · {profile.program} S{profile.semester ?? "-"}
+                  @{profile.username} Â· {profile.program} S{profile.semester ?? "-"}
                   {profile.section !== null && profile.section.length > 0
-                    ? ` · ${profile.section}`
+                    ? ` Â· ${profile.section}`
                     : ""}
                 </p>
               ) : null}

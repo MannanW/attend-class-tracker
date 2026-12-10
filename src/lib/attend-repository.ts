@@ -1,4 +1,4 @@
-import type { SupabaseClient } from "@supabase/supabase-js";
+﻿import type { SupabaseClient } from "@supabase/supabase-js";
 
 
 
@@ -145,6 +145,7 @@ import {
 
 
   validateRuleScheduleInput,
+  isInstanceSuppressedByCalendar,
 
 
 
@@ -2244,7 +2245,19 @@ export function createSupabaseAttendBackend(client: SupabaseClient): AttendBacke
 
 
 
-      return CalendarEventSchema.parse(data);
+      const created = CalendarEventSchema.parse(data);
+      await this.writeAuditLog(userId, "calendar_events", created.id, null, {
+        type: created.type,
+        title: created.title,
+        start_date: created.start_date,
+        end_date: created.end_date ?? null,
+        end_tbd: created.end_tbd,
+        suppress_classes: created.suppress_classes,
+        scope: created.scope,
+        scope_target: created.scope_target === null ? null : JSON.stringify(created.scope_target),
+      }, "manual");
+
+      return created;
 
 
 
@@ -2275,6 +2288,13 @@ export function createSupabaseAttendBackend(client: SupabaseClient): AttendBacke
     ): Promise<CalendarEvent> {
 
 
+
+      const { data: oldData } = await client
+        .from("calendar_events")
+        .select("id, user_id, type, title, start_date, end_date, end_tbd, suppress_classes, scope, scope_target, created_at, updated_at")
+        .eq("id", eventId).eq("user_id", userId)
+        .maybeSingle();
+      const oldEvent = oldData === null ? null : CalendarEventSchema.parse(oldData);
 
       const { data, error } = await client
 
@@ -2336,7 +2356,10 @@ export function createSupabaseAttendBackend(client: SupabaseClient): AttendBacke
 
 
 
-      return CalendarEventSchema.parse(data);
+      const updated = CalendarEventSchema.parse(data);
+      await this.writeAuditLog(userId, "calendar_events", updated.id, oldEvent === null ? null : calendarEventAuditData(oldEvent), calendarEventAuditData(updated), "manual");
+
+      return updated;
 
 
 
@@ -2352,11 +2375,16 @@ export function createSupabaseAttendBackend(client: SupabaseClient): AttendBacke
 
 
 
+      const { data: oldData } = await client.from("calendar_events").select("id, user_id, type, title, start_date, end_date, end_tbd, suppress_classes, scope, scope_target, created_at, updated_at").eq("id", eventId).eq("user_id", userId).maybeSingle();
+      const oldEvent = oldData === null ? null : CalendarEventSchema.parse(oldData);
+
       const { error } = await client.from("calendar_events").delete().eq("id", eventId).eq("user_id", userId);
 
 
 
       if (error !== null) { throw new Error("Failed to delete calendar event: " + error.message); }
+
+      if (oldEvent !== null) { await this.writeAuditLog(userId, "calendar_events", oldEvent.id, calendarEventAuditData(oldEvent), null, "manual"); }
 
 
 
@@ -2460,7 +2488,17 @@ export function createSupabaseAttendBackend(client: SupabaseClient): AttendBacke
 
 
 
-      return ExceptionSchema.parse(data);
+      const created = ExceptionSchema.parse(data);
+      await this.writeAuditLog(userId, "exceptions", created.id, null, {
+        date: created.date,
+        rule_id: created.rule_id === null ? null : created.rule_id,
+        action: created.action,
+        payload: created.payload === null || created.payload === undefined ? null : JSON.stringify(created.payload),
+        note: created.note === null ? null : created.note,
+        source: created.source,
+      }, "manual");
+
+      return created;
 
 
 
@@ -2491,6 +2529,13 @@ export function createSupabaseAttendBackend(client: SupabaseClient): AttendBacke
     ): Promise<z.infer<typeof ExceptionSchema>> {
 
 
+
+      const { data: oldData } = await client
+        .from("exceptions")
+        .select("id, user_id, date, rule_id, action, payload, note, source, created_at")
+        .eq("id", exceptionId).eq("user_id", userId)
+        .maybeSingle();
+      const oldException = oldData === null ? null : ExceptionSchema.parse(oldData);
 
       const { data, error } = await client
 
@@ -2544,7 +2589,10 @@ export function createSupabaseAttendBackend(client: SupabaseClient): AttendBacke
 
 
 
-      return ExceptionSchema.parse(data);
+      const updated = ExceptionSchema.parse(data);
+      await this.writeAuditLog(userId, "exceptions", updated.id, oldException === null ? null : exceptionAuditData(oldException), exceptionAuditData(updated), "manual");
+
+      return updated;
 
 
 
@@ -2560,11 +2608,16 @@ export function createSupabaseAttendBackend(client: SupabaseClient): AttendBacke
 
 
 
+      const { data: oldData } = await client.from("exceptions").select("id, user_id, date, rule_id, action, payload, note, source, created_at").eq("id", exceptionId).eq("user_id", userId).maybeSingle();
+      const oldException = oldData === null ? null : ExceptionSchema.parse(oldData);
+
       const { error } = await client.from("exceptions").delete().eq("id", exceptionId).eq("user_id", userId);
 
 
 
       if (error !== null) { throw new Error("Failed to delete exception: " + error.message); }
+
+      if (oldException !== null) { await this.writeAuditLog(userId, "exceptions", oldException.id, exceptionAuditData(oldException), null, "manual"); }
 
 
 
@@ -2852,7 +2905,11 @@ export function syncWindowInstances(
 
 
 
-    await backend.upsertInstancesIgnoreDuplicates(planned);
+    const calendarEvents = await backend.listCalendarEvents(params.userId);
+    const upsertable = planned.filter(
+      (instance) => !isInstanceSuppressedByCalendar(calendarEvents, instance),
+    );
+    await backend.upsertInstancesIgnoreDuplicates(upsertable);
 
 
 
@@ -3282,3 +3339,30 @@ export async function deleteTimetableRuleAndCleanup(
 
 }
 
+
+
+function calendarEventAuditData(e: CalendarEvent | null): AuditLogData | null {
+  if (e === null) { return null; }
+  return {
+    type: e.type,
+    title: e.title,
+    start_date: e.start_date,
+    end_date: e.end_date ?? null,
+    end_tbd: e.end_tbd,
+    suppress_classes: e.suppress_classes,
+    scope: e.scope,
+    scope_target: e.scope_target === null ? null : JSON.stringify(e.scope_target),
+  };
+}
+
+function exceptionAuditData(e: z.infer<typeof ExceptionSchema> | null): AuditLogData | null {
+  if (e === null) { return null; }
+  return {
+    date: e.date,
+    rule_id: e.rule_id === null ? null : e.rule_id,
+    action: e.action,
+    payload: e.payload === null || e.payload === undefined ? null : JSON.stringify(e.payload),
+    note: e.note === null ? null : e.note,
+    source: e.source,
+  };
+}

@@ -1,7 +1,7 @@
 import type { ReactElement } from "react";
-import { Link, createFileRoute } from "@tanstack/react-router";
-import { Clock, MapPin, Pencil, Plus, Repeat, Trash2, Users } from "lucide-react";
-import { useState } from "react";
+import { Link, createFileRoute, useNavigate } from "@tanstack/react-router";
+import { Clock, MapPin, Pencil, Plus, Repeat, Trash2, Upload, Users } from "lucide-react";
+import { useRef, useState } from "react";
 import { toast } from "sonner";
 
 import {
@@ -36,11 +36,13 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { useAuth } from "@/lib/auth-context";
+import { getSupabaseBrowserClient } from "@/lib/supabase/client";
 import type {
   RecurrenceType,
   SubjectWithTeachers,
   TimetableRule,
 } from "@/lib/domain";
+import { ParsedTimetableResultSchema } from "@/lib/domain";
 import { getSubjectColorToken } from "@/lib/domain";
 import {
   formatShortDate,
@@ -93,6 +95,8 @@ function TimetablePage(): ReactElement {
   const deleteRuleMutation = useDeleteTimetableRuleMutation(user?.id);
 
   const [dialogOpen, setDialogOpen] = useState<boolean>(false);
+  const [importing, setImporting] = useState<boolean>(false);
+  const fileInputRef = useRef<HTMLInputElement>(null);
   const [editingRule, setEditingRule] = useState<TimetableRule | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<TimetableRule | null>(null);
 
@@ -240,6 +244,35 @@ function TimetablePage(): ReactElement {
   };
 
   const handleConfirmDelete = async (): Promise<void> => {
+
+  const handleImportTimetable = async (file: File): Promise<void> => {
+    setImporting(true);
+    try {
+      const client = getSupabaseBrowserClient();
+      if (client === null) {
+        throw new Error("Supabase is not configured.");
+      }
+      const arrayBuffer = await file.arrayBuffer();
+      const base64 = btoa(String.fromCharCode(...new Uint8Array(arrayBuffer)));
+      const { data, error } = await client.functions.invoke("parse-timetable", {
+        body: { image_base64: base64 },
+      });
+      if (error !== null) {
+        throw new Error(error.message ?? "Timetable parsing failed.");
+      }
+      const result = ParsedTimetableResultSchema.safeParse(data);
+      if (!result.success) {
+        throw new Error("Parsed timetable could not be validated.");
+      }
+      navigate({ to: "/timetable-import", state: { parsed: result.data } });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "Import failed.";
+      toast.error(message + " Use manual entry instead.");
+    } finally {
+      setImporting(false);
+    }
+  };
+
     if (deleteTarget === null) {
       return;
     }
@@ -257,6 +290,18 @@ function TimetablePage(): ReactElement {
 
   return (
     <div className="space-y-4">
+      <input
+        type="file"
+        accept="image/*"
+        ref={fileInputRef}
+        hidden
+        onChange={(eventTarget) => {
+          const file = eventTarget.currentTarget.files?.[0];
+          if (file !== undefined) {
+            void handleImportTimetable(file);
+          }
+        }}
+      />
       <div className="flex items-center justify-between">
         <div>
           <h1 className="text-lg font-semibold tracking-tight text-foreground">Timetable</h1>
@@ -273,6 +318,16 @@ function TimetablePage(): ReactElement {
         >
           <Plus className="h-4 w-4" />
           <span>Add rule</span>
+        </Button>
+        <Button
+          type="button"
+          size="sm"
+          disabled={importing || subjects.length === 0}
+          onClick={() => { void fileInputRef.current?.click(); }}
+          className="gap-1.5"
+        >
+          <Upload className="h-4 w-4" />
+          <span>Import (AI)</span>
         </Button>
       </div>
 

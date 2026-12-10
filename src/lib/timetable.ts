@@ -1,4 +1,4 @@
-import type {
+﻿import type {
 
   ClassInstance,
 
@@ -9,6 +9,13 @@ import type {
   TimetableRule,
   CalendarEvent,
   Exception,
+} from "./domain";
+
+import {
+
+  CalendarEventSingleSlotSubjectIdsSchema,
+
+  CalendarEventSingleSlotTimeRangeSchema,
 } from "./domain";
 
 import type { KolkataNowParts } from "./kolkata-date";
@@ -22,7 +29,7 @@ import {
   getMondayOfWeek,
 
   getWholeWeekDifference,
-
+  daysBetween,
   normalizeTimeString,
 
 } from "./kolkata-date";
@@ -518,27 +525,70 @@ export function isFuturePendingInstance(
  */
 
 export function isDateSuppressed(events: ReadonlyArray<CalendarEvent>, dateStr: string): boolean {
-
   for (const event of events) {
-
     if (!event.suppress_classes) { continue; }
-
     if (event.scope === "single_day" && event.start_date === dateStr) { return true; }
-
     if (event.scope === "full_period") {
-
       const end = event.end_tbd || event.end_date === null ? null : event.end_date;
-
       if ((end === null || dateStr <= end) && dateStr >= event.start_date) { return true; }
+    }
+  }
+  return false;
+}
 
+
+
+/**
+ * Determines whether a single class instance is suppressed by calendar events.
+ *
+ * Unlike isDateSuppressed (whole-date suppression), this evaluates single_slot
+ * events against the instance subject and/or time range on start_date. scope_target
+ * for single_slot is either { subject_ids: string[] } or { start_time, end_time }.
+ *
+ * @param events Calendar events for the user.
+ * @param instance Class instance to check (date, start_time, end_time, subject_id).
+ * @returns True when this instance should not occur on its date.
+ */
+export function isInstanceSuppressedByCalendar(
+  events: ReadonlyArray<CalendarEvent>,
+  instance: Pick<ClassInstance, "date" | "start_time" | "end_time" | "subject_id">,
+): boolean {
+  for (const event of events) {
+    if (!event.suppress_classes) {
+      continue;
     }
 
+    if (event.scope === "single_day" && event.start_date === instance.date) {
+      return true;
+    }
+
+    if (event.scope === "full_period") {
+      const end = event.end_tbd || event.end_date === null ? null : event.end_date;
+      if ((end === null || instance.date <= end) && instance.date >= event.start_date) {
+        return true;
+      }
+    }
+
+    if (event.scope === "single_slot" && event.start_date === instance.date) {
+      const subjectTarget = CalendarEventSingleSlotSubjectIdsSchema.safeParse(event.scope_target);
+      if (subjectTarget.success && subjectTarget.data.subject_ids.includes(instance.subject_id)) {
+        return true;
+      }
+      const timeTarget = CalendarEventSingleSlotTimeRangeSchema.safeParse(event.scope_target);
+      if (timeTarget.success) {
+        const instStart = normalizeTimeString(instance.start_time);
+        const instEnd = normalizeTimeString(instance.end_time);
+        const rStart = normalizeTimeString(timeTarget.data.start_time);
+        const rEnd = normalizeTimeString(timeTarget.data.end_time);
+        if (instStart < rEnd && rStart < instEnd) {
+          return true;
+        }
+      }
+    }
   }
 
   return false;
-
 }
-
 
 
 /**
@@ -720,7 +770,41 @@ export function applyExceptionsToPlanned(
 
 
 
+
+/**
+ * Returns calendar events that should prompt "Has the exam period ended?"
+ *
+ * An open-ended exam is a full_period `exam` with `suppress_classes` set and no
+ * fixed end (`end_date` is null or `end_tbd` is true) that has been active for
+ * more than 21 days in `Asia/Kolkata` calendar time.
+ *
+ * @param events Calendar events for the user.
+ * @param nowDate Current Kolkata date (`YYYY-MM-DD`).
+ * @returns Open-ended exam events past the 21-day review threshold.
+ */
+export function getOpenEndedExamsDueForReview(
+  events: ReadonlyArray<CalendarEvent>,
+  nowDate: string,
+): ReadonlyArray<CalendarEvent> {
+  const due: Array<CalendarEvent> = [];
+
+  for (const event of events) {
+    if (event.type !== "exam" || event.scope !== "full_period" || !event.suppress_classes) {
+      continue;
+    }
+    if (event.end_date !== null && !event.end_tbd) {
+      continue;
+    }
+    if (daysBetween(event.start_date, nowDate) > 21) {
+      due.push(event);
+    }
+  }
+
+  return due;
+}
+
 export type { CalendarEvent, Exception } from "./domain";
+
 
 
 

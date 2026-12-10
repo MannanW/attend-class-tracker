@@ -1,4 +1,4 @@
-import type { UseMutationResult, UseQueryResult } from "@tanstack/react-query";
+﻿import type { UseMutationResult, UseQueryResult } from "@tanstack/react-query";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef } from "react";
 
@@ -17,11 +17,13 @@ import type {
   SubjectWithTeachers,
   TimetableRule,
   TimetableRuleMutationInput,
+  CalendarEvent,
+  CalendarEventMutationInput,
 } from "./domain";
 import { getKolkataNowParts } from "./kolkata-date";
 import { getSupabaseBrowserClient } from "./supabase/client";
 
-function getRequiredBackend(): AttendBackend {
+export function getRequiredBackend(): AttendBackend {
   const client = getSupabaseBrowserClient();
   if (client === null) {
     throw new Error("Supabase environment variables are not configured.");
@@ -276,6 +278,73 @@ export function useMarkAttendanceMutation(
     },
     onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: ["class_instances", userId] });
+    },
+  });
+}
+
+
+export function useCalendarEventsQuery(
+  userId: string | undefined,
+): UseQueryResult<ReadonlyArray<CalendarEvent>> {
+  return useQuery({
+    queryKey: ["calendar_events", userId],
+    enabled: userId !== undefined,
+    queryFn: async () => {
+      if (userId === undefined) {
+        return [];
+      }
+      return getRequiredBackend().listCalendarEvents(userId);
+    },
+  });
+}
+
+export function useCreateCalendarEventMutation(
+  userId: string | undefined,
+): UseMutationResult<CalendarEvent, Error, CalendarEventMutationInput> {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (input: CalendarEventMutationInput) => {
+      if (userId === undefined) {
+        return Promise.reject(new Error("Sign in required."));
+      }
+      return getRequiredBackend().createCalendarEvent(userId, input);
+    },
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: ["calendar_events", userId] });
+    },
+  });
+}
+
+export function useUpdateCalendarEventMutation(
+  userId: string | undefined,
+): UseMutationResult<CalendarEvent, Error, { readonly eventId: string; readonly input: CalendarEventMutationInput }> {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (vars) => {
+      if (userId === undefined) {
+        return Promise.reject(new Error("Sign in required."));
+      }
+      return getRequiredBackend().updateCalendarEvent(userId, vars.eventId, vars.input);
+    },
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: ["calendar_events", userId] });
+    },
+  });
+}
+
+export function useDeleteCalendarEventMutation(
+  userId: string | undefined,
+): UseMutationResult<void, Error, string> {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async (eventId: string) => {
+      if (userId === undefined) {
+        throw new Error("Sign in required.");
+      }
+      await getRequiredBackend().deleteCalendarEvent(userId, eventId);
+    },
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: ["calendar_events", userId] });
     },
   });
 }
