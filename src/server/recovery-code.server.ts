@@ -12,6 +12,7 @@ import { formatError } from "@/lib/utils";
 
 import {
   createSupabaseServerAnonClient,
+  createSupabaseAdminClient,
 } from "./supabase-admin.server";
 
 const RECOVERY_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
