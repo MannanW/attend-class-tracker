@@ -17,13 +17,13 @@ const RECOVERY_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 const BCRYPT_ROUNDS = 10;
 
 function errorMessage(error: Error | string | null | undefined): string {
+  if (error === null || error === undefined) {
+    return "unknown error";
+  }
   if (error instanceof Error) {
     return error.message;
   }
-  if (error !== null) {
-    return error;
-  }
-  return "unknown error";
+  return JSON.stringify(error);
 }
 
 export function generateRecoveryCode(): string {
