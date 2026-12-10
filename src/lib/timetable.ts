@@ -571,12 +571,6 @@ export function isDateSuppressed(events: ReadonlyArray<CalendarEvent>, dateStr: 
  * @param matchingIndex - The index of the instance to update.
  * @param updater - Function to produce the updated instance.
  */
-/**
- * Updates a matched instance by index.
- * @param result - The array of instances.
- * @param matchingIndex - The index of the instance to update.
- * @param updater - Function to produce the updated instance.
- */
 function updateMatchedInstance(
   result: Array<NewClassInstance>,
   matchingIndex: number,
