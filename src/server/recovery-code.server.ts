@@ -8,6 +8,8 @@ import {
   usernameToInternalEmail,
 } from "@/lib/domain";
 
+import { formatError } from "@/lib/utils";
+
 import {
   createSupabaseAdminClient,
   createSupabaseServerAnonClient,
@@ -15,16 +17,6 @@ import {
 
 const RECOVERY_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 const BCRYPT_ROUNDS = 10;
-
-function errorMessage(error: Error | string | null | undefined): string {
-  if (error === null || error === undefined) {
-    return "unknown error";
-  }
-  if (error instanceof Error) {
-    return error.message;
-  }
-  return JSON.stringify(error);
-}
 
 export function generateRecoveryCode(): string {
   const bytes = randomBytes(12);
@@ -65,7 +57,7 @@ export async function checkUsernameAvailabilityServer(
       .maybeSingle();
 
     if (error !== null) {
-      throw new Error(`Failed to check username availability: ${errorMessage(error)}`);
+      throw new Error(`Failed to check username availability: ${formatError(error)}`);
     }
     return { valid: true, available: data === null, configured: true };
   }
@@ -79,7 +71,7 @@ export async function checkUsernameAvailabilityServer(
     candidate: normalized,
   });
   if (rpcResponse.error !== null) {
-    throw new Error(`Failed to check username availability: ${errorMessage(rpcResponse.error)}`);
+    throw new Error(`Failed to check username availability: ${formatError(rpcResponse.error)}`);
   }
   return {
     valid: true,
@@ -120,7 +112,7 @@ export async function issueRecoveryCodeForUserServer(params: {
     { onConflict: "id", ignoreDuplicates: true },
   );
   if (profileError !== null) {
-    throw new Error(`Could not initialize user profile: ${errorMessage(profileError)}`);
+    throw new Error(`Could not initialize user profile: ${formatError(profileError)}`);
   }
 
   const { data: existingCodeRow, error: existingCodeError } = await adminClient
@@ -129,7 +121,7 @@ export async function issueRecoveryCodeForUserServer(params: {
     .eq("user_id", user.id)
     .maybeSingle();
   if (existingCodeError !== null) {
-    throw new Error(`Could not check recovery code state: ${errorMessage(existingCodeError)}`);
+    throw new Error(`Could not check recovery code state: ${formatError(existingCodeError)}`);
   }
   if (existingCodeRow !== null) {
     throw new Error("A one-time recovery code has already been issued for this account.");
@@ -143,7 +135,7 @@ export async function issueRecoveryCodeForUserServer(params: {
     code_hash: codeHash,
   });
   if (insertError !== null) {
-    throw new Error(`Could not store recovery code hash: ${errorMessage(insertError)}`);
+    throw new Error(`Could not store recovery code hash: ${formatError(insertError)}`);
   }
 
   return { recoveryCode };
@@ -168,7 +160,7 @@ export async function acknowledgeRecoveryCodeServer(params: {
     .eq("user_id", userData.user.id);
 
   if (error !== null) {
-    throw new Error(`Could not record recovery code acknowledgment: ${errorMessage(error)}`);
+    throw new Error(`Could not record recovery code acknowledgment: ${formatError(error)}`);
   }
 
   return { acknowledged: true };
@@ -201,7 +193,7 @@ export async function verifyRecoveryCodeServer(params: {
     .eq("user_id", userData.user.id)
     .maybeSingle();
   if (codeError !== null) {
-    throw new Error(`Could not verify recovery code: ${errorMessage(codeError)}`);
+    throw new Error(`Could not verify recovery code: ${formatError(codeError)}`);
   }
   if (codeRow === null || codeRow.code_hash === null) {
     return { valid: false, userId: null };
@@ -240,7 +232,7 @@ export async function resetPasswordWithRecoveryCodeServer(params: {
     { password: params.newPassword },
   );
   if (updateError !== null) {
-    throw new Error(`Could not reset password: ${errorMessage(updateError)}`);
+    throw new Error(`Could not reset password: ${formatError(updateError)}`);
   }
   // Rotate/invalidate the used recovery code so it cannot be reused.
   const { error: rotateError } = await adminClient
@@ -248,7 +240,7 @@ export async function resetPasswordWithRecoveryCodeServer(params: {
     .update({ code_hash: null })
     .eq("user_id", verification.userId);
   if (rotateError !== null) {
-    throw new Error(`Could not invalidate recovery code: ${errorMessage(rotateError)}`);
+    throw new Error(`Could not invalidate recovery code: ${formatError(rotateError)}`);
   }
   return { reset: true };
 }

@@ -12,6 +12,7 @@ import { Label } from "@/components/ui/label";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useAuth } from "@/lib/auth-context";
 import { isValidUsername, normalizeUsername, usernameToInternalEmail } from "@/lib/domain";
+import { formatError } from "@/lib/utils";
 import { getSupabaseBrowserClient } from "@/lib/supabase/client";
 import {
   acknowledgeRecoveryCodeFn,
@@ -44,10 +45,10 @@ async function queryUsernameAvailability(username: string): Promise<Availability
       return { kind: "invalid" };
     }
     return { kind: res.available ? "available" : "taken" };
-  } catch {
+  } catch (error) {
     return {
       kind: "error",
-      message: "Could not verify username availability right now.",
+      message: error instanceof Error ? formatError(error) : String(error),
     };
   }
 }
@@ -180,8 +181,8 @@ function AuthPage(): ReactElement {
         availabilityResult = await checkUsernameAvailabilityFn({
           data: { username: normalizedUsername },
         });
-      } catch {
-        setFormError("Could not verify username availability right now.");
+      } catch (error) {
+        setFormError(error instanceof Error ? formatError(error) : String(error));
         return;
       }
       if (!availabilityResult.available) {
