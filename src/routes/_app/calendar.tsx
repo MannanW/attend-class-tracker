@@ -18,13 +18,14 @@ import {
 import { useAuth } from "@/lib/auth-context";
 import { getSupabaseBrowserClient } from "@/lib/supabase/client";
 import { fileToBase64, validatePdfFile } from "@/lib/image-utils";
-import { setOcrDraft } from "@/lib/ocr-draft";
+import { CalendarParserResponseSchema, setOcrDraft } from "@/lib/ocr-draft";
 import type {
   AttendanceStatus,
   AuditLogData,
   CalendarEvent,
   CalendarEventMutationInput,
   CalendarEventScope,
+  CalendarEventScopeTarget,
   CalendarEventType,
   ClassInstance,
   SubjectWithTeachers,
@@ -239,6 +240,15 @@ function CalendarPage(): ReactElement {
     }
     const subjectCodes = createDraft.subject_codes.split(",").map((code) => code.trim()).filter((code) => code.length > 0);
     const hasTimeRange = createDraft.start_time.length > 0 && createDraft.end_time.length > 0;
+    let scopeTarget: CalendarEventScopeTarget | null = null;
+    if (createDraft.scope === "single_slot") {
+      scopeTarget = { date: createDraft.start_date };
+      if (subjectCodes.length > 0) { scopeTarget.subject_codes = subjectCodes; }
+      if (hasTimeRange) {
+        scopeTarget.start_time = createDraft.start_time;
+        scopeTarget.end_time = createDraft.end_time;
+      }
+    }
     const input: CalendarEventMutationInput = {
       type: createDraft.type,
       title: createDraft.title.trim(),
@@ -247,11 +257,7 @@ function CalendarPage(): ReactElement {
       end_tbd: createDraft.scope === "full_period" && createDraft.end_tbd,
       suppress_classes: createDraft.suppress_classes,
       scope: createDraft.scope,
-      scope_target: createDraft.scope === "single_slot" ? {
-        date: createDraft.start_date,
-        ...(subjectCodes.length > 0 ? { subject_codes: subjectCodes } : {}),
-        ...(hasTimeRange ? { start_time: createDraft.start_time, end_time: createDraft.end_time } : {}),
-      } : null,
+      scope_target: scopeTarget,
     };
     try {
       const ownerId = user?.id ?? "";
@@ -328,10 +334,11 @@ function CalendarPage(): ReactElement {
       const client = getSupabaseBrowserClient();
       if (client === null) { throw new Error("Supabase is not configured."); }
       const base64 = await fileToBase64(file);
-      const response = await client.functions.invoke("parse-calendar-pdf", {
+      const response = CalendarParserResponseSchema.parse(await client.functions.invoke("parse-calendar-pdf", {
         body: { pdf_base64: base64 },
-      });
+      }));
       if (response.error !== null) { throw new Error(response.error.message); }
+      if (response.data === null) { throw new Error("The parser returned no calendar events."); }
       const parsed = normalizeParsedCalendar(response.data);
       setOcrDraft({ kind: "calendar", parsed, base64 });
       await navigate({ to: "/calendar-import" });
@@ -435,7 +442,7 @@ function CalendarPage(): ReactElement {
             type="button"
             size="sm"
             disabled={importing}
-            onClick={() => { void fileInputRef.current?.click(); }}
+            onClick={() => { fileInputRef.current?.click(); }}
             className="gap-1.5"
           >
             <Upload className="h-4 w-4" />

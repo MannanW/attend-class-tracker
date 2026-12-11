@@ -1,6 +1,5 @@
-﻿import type { UseMutationResult, UseQueryResult } from "@tanstack/react-query";
+import type { QueryClient, UseMutationResult, UseQueryResult } from "@tanstack/react-query";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import type { QueryClient } from "@tanstack/react-query";
 import { useEffect, useRef } from "react";
 
 import type { AttendBackend } from "./attend-repository";
@@ -320,9 +319,9 @@ export function useCalendarEventsQuery(
   return useQuery({
     queryKey: ["calendar_events", userId],
     enabled: userId !== undefined,
-    queryFn: async () => {
+    queryFn: () => {
       if (userId === undefined) {
-        return [];
+        return Promise.resolve([]);
       }
       return getRequiredBackend().listCalendarEvents(userId);
     },
@@ -393,8 +392,8 @@ export function useExceptionsQuery(
   return useQuery({
     queryKey: ["exceptions", userId],
     enabled: userId !== undefined,
-    queryFn: async () => {
-      if (userId === undefined) { return []; }
+    queryFn: () => {
+      if (userId === undefined) { return Promise.resolve([]); }
       return getRequiredBackend().listExceptions(userId);
     },
   });
@@ -457,8 +456,8 @@ export function useAuditLogQuery(
   return useQuery({
     queryKey: ["audit_log", userId],
     enabled: userId !== undefined,
-    queryFn: async () => {
-      if (userId === undefined) { return []; }
+    queryFn: () => {
+      if (userId === undefined) { return Promise.resolve([]); }
       return getRequiredBackend().listAuditLog(userId);
     },
   });
@@ -492,8 +491,8 @@ export function useChangeSectionMutation(
 ): UseMutationResult<Profile, Error, { readonly section: string; readonly trackingStartDate: string }> {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: async (input) => {
-      if (userId === undefined || username === undefined) { throw new Error("Sign in required."); }
+    mutationFn: (input) => {
+      if (userId === undefined || username === undefined) { return Promise.reject(new Error("Sign in required.")); }
       return changeSectionWithBaselines(getRequiredBackend(), {
         userId,
         username,

@@ -149,8 +149,7 @@ function OnboardingPage(): ReactElement {
           user.email,
         );
       if (joiningMidsemester) {
-        for (const subject of baselines) {
-          const created = await backend.createSubject(user.id, {
+        const subjectResults = await Promise.allSettled(baselines.map((subject) => backend.createSubject(user.id, {
             code: subject.code,
             name: subject.name,
             type: "theory",
@@ -160,9 +159,12 @@ function OnboardingPage(): ReactElement {
             teachers: [],
             baseline_held: subject.held,
             baseline_attended: subject.attended,
-          });
-          createdSubjectIds.push(created.id);
+        })));
+        for (const result of subjectResults) {
+          if (result.status === "fulfilled") { createdSubjectIds.push(result.value.id); }
         }
+        const failedSubject = subjectResults.find((result) => result.status === "rejected");
+        if (failedSubject !== undefined) { throw failedSubject.reason; }
       }
       const savedProfile = await backend.saveOnboarding(user.id, username, {
         program: program.trim(),

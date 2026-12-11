@@ -1893,6 +1893,8 @@ export const ExceptionSourceSchema = z.enum(["manual", "chat", "ocr"]);
 
 export type JsonValue = string | number | boolean | null | { readonly [key: string]: JsonValue } | ReadonlyArray<JsonValue>;
 export type AuditLogData = Readonly<Record<string, JsonValue>>;
+const MutableAuditLogDataSchema = z.record(z.string(), z.json());
+const AuditLogDataSchema = z.custom<AuditLogData>((value) => MutableAuditLogDataSchema.safeParse(value).success);
 
 
 
@@ -2045,11 +2047,11 @@ export const AuditLogEntrySchema = z.object({
 
 
 
-  old_data: z.unknown().nullable(),
+  old_data: AuditLogDataSchema.nullable(),
 
 
 
-  new_data: z.unknown().nullable(),
+  new_data: AuditLogDataSchema.nullable(),
 
 
 
@@ -2293,11 +2295,12 @@ export function normalizeParsedCalendar(input: z.input<typeof ParsedCalendarResu
       if (!hasSubjects && !hasTime) {
         throw new Error("single_slot calendar event needs subject_codes or a valid start_time/end_time in scope_target.");
       }
-      scopeTarget = {
-        date: next.start_date,
-        ...(hasSubjects ? { subject_codes: subjectCodes } : {}),
-        ...(hasTime ? { start_time: startTime, end_time: endTime } : {}),
-      };
+      scopeTarget = { date: next.start_date };
+      if (hasSubjects) { scopeTarget.subject_codes = subjectCodes; }
+      if (hasTime) {
+        scopeTarget.start_time = startTime;
+        scopeTarget.end_time = endTime;
+      }
     }
     return { ...next, title: next.title.trim(), scope_target: scopeTarget };
   });

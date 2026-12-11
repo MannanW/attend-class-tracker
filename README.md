@@ -1,11 +1,11 @@
 # Attend Class Tracker
 
-Plan first, then build only Phase 1 of a mobile-first, dark-mode-only attendance tracker called "Attend". Stack: React + TypeScript + Tailwind + shadcn/ui + Supabase. Minimal, modern look. Do not build Edge Functions, OCR, chat, offline sync, PWA, exams, baselines or reports yet; do not create placeholder UI for them.
+Attend is a mobile-first, dark-mode attendance tracker built with TanStack Start, React, TypeScript, Tailwind v4, shadcn/ui, and Supabase. Phases 1-3 are implemented: authentication and recovery, onboarding and attendance tracking, calendar events and exceptions, baselines and audit Undo, plus OCR timetable/calendar imports with editable review screens.
 
 AUTH
 - Username + password. Map username to the internal email username@users.invalid (lowercased). I will disable email confirmation in the Supabase dashboard myself.
 - profiles.username is citext and unique (case-insensitive). Add a live availability check on signup.
-- At signup, generate a one-time recovery code, show it once with an "I saved it" checkbox, and store only a bcrypt/argon2 hash (never plain text). Do not build the reset flow yet.
+- At signup, generate a one-time recovery code, show it once with an "I saved it" checkbox, and store only a bcrypt hash (never plain text). Password reset verifies and rotates the code server-side.
 
 ONBOARDING
 Program, semester (1-8), section, semester start date, optional end date.
@@ -36,6 +36,16 @@ TESTS (must pass)
 Attendance formulas (A=9,H=12 gives 75% and 0 misses; A=6,H=10 gives 6 to recover; A=18,H=20 gives 4 misses), alternate-week generation, valid_from/valid_to, and the H=0 case.
 
 This project was built with [Lovable](https://lovable.dev).
+
+## Phase 2 and Phase 3
+
+- Calendar events support full-period, single-day, and single-slot suppression, open-ended exam review, and PDF import.
+- One-off exceptions support cancellation, moves, extra classes, room changes, and teacher changes.
+- Mid-semester baselines and section changes preserve historical attendance without double counting.
+- Append-only audit history supports Undo for reversible calendar, exception, and subject edits.
+- Timetable screenshots support canvas crop/downscale, OCR parsing, editable review, retry, and manual fallback.
+
+Database schema changes are managed through Lovable. Do not hand-edit `supabase/migrations/`; apply reviewed incremental SQL through Lovable or the Supabase SQL Editor.
 
 ## Build with Lovable
 

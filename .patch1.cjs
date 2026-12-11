@@ -1,1 +1,0 @@
-const fs=require("fs");const p="src/test/parse-schemas.test.ts";let c=fs.readFileSync(p,"utf8");if(!c.includes("import { z } from \"zod\";")){c=c.replace("import { describe, expect, it } from \"vitest\";","import { describe, expect, it } from \"vitest\";\nimport { z } from \"zod\";");fs.writeFileSync(p,c);}console.log("ok");

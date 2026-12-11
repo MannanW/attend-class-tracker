@@ -124,19 +124,28 @@ serve(async (req: Request): Promise<Response> => {
   }
 
   let fileBase64: string | null = null;
+  let fileMimeType = "image/jpeg";
   const contentType = req.headers.get("content-type") ?? "";
-  if (contentType.includes("multipart/form-data")) {
-    const formData = await req.formData();
-    const file = formData.get(FILE_KIND);
-    if (file instanceof File) {
-      const arrayBuffer = await file.arrayBuffer();
-      fileBase64 = arrayBufferToBase64(arrayBuffer);
+  try {
+    if (contentType.includes("multipart/form-data")) {
+      const formData = await req.formData();
+      const file = formData.get(FILE_KIND);
+      if (file instanceof File) {
+        if (!["image/png", "image/jpeg", "image/webp"].includes(file.type)) {
+          return jsonResponse({ error: "Unsupported image type. Use PNG, JPEG, or WebP." }, 415);
+        }
+        fileMimeType = file.type;
+        const arrayBuffer = await file.arrayBuffer();
+        fileBase64 = arrayBufferToBase64(arrayBuffer);
+      }
+    } else {
+      const body = await req.json();
+      if (isRecord(body)) {
+        fileBase64 = asString(body.image_base64);
+      }
     }
-  } else {
-    const body = await req.json().catch(() => null);
-    if (isRecord(body)) {
-      fileBase64 = asString(body.image_base64);
-    }
+  } catch {
+    return jsonResponse({ error: "Invalid upload body." }, 400);
   }
   if (fileBase64 === null || fileBase64.length === 0) {
     return jsonResponse({ error: "No " + FILE_KIND + " provided." }, 400);
@@ -167,7 +176,7 @@ serve(async (req: Request): Promise<Response> => {
       apiKey: aiKey,
       systemPrompt: SYSTEM_PROMPT,
       userPrompt: "Extract the complete weekly timetable from this screenshot.",
-      attachment: { type: "image_url", image_url: { url: `data:image/jpeg;base64,${fileBase64}` } },
+      attachment: { type: "image_url", image_url: { url: `data:${fileMimeType};base64,${fileBase64}` } },
       schemaName: "weekly_timetable",
       schema: RESPONSE_SCHEMA,
     });

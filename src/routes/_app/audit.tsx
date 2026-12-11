@@ -61,28 +61,30 @@ function AuditPage(): ReactElement {
       </div>
       {auditQuery.isLoading ? (
         <div className="flex justify-center p-8"><Loader2 className="h-5 w-5 animate-spin text-muted-foreground" /></div>
-      ) : auditQuery.error !== null ? (
-        <Card><CardContent className="p-4 text-sm text-destructive">{auditQuery.error.message}</CardContent></Card>
-      ) : (auditQuery.data ?? []).length === 0 ? (
+      ) : auditQuery.error === null ? (
+        (auditQuery.data ?? []).length === 0 ? (
         <Card><CardContent className="p-4 text-sm text-muted-foreground">No audit entries yet.</CardContent></Card>
+        ) : (
+          <div className="space-y-2">
+            {(auditQuery.data ?? []).map((entry) => (
+              <Card key={entry.id}>
+                <CardContent className="flex items-center gap-3 p-3">
+                  <div className="min-w-0 flex-1">
+                    <p className="text-sm font-medium">{actionLabel(entry)} {entry.entity.replaceAll("_", " ")}</p>
+                    <p className="text-xs text-muted-foreground">{formatTimestamp(entry.created_at)} · {entry.source}</p>
+                  </div>
+                  {supportsUndo(entry) ? (
+                    <Button type="button" size="sm" variant="outline" disabled={undoMutation.isPending} onClick={() => { void undo(entry); }}>
+                      <Undo2 className="h-3.5 w-3.5" /> Undo
+                    </Button>
+                  ) : null}
+                </CardContent>
+              </Card>
+            ))}
+          </div>
+        )
       ) : (
-        <div className="space-y-2">
-          {(auditQuery.data ?? []).map((entry) => (
-            <Card key={entry.id}>
-              <CardContent className="flex items-center gap-3 p-3">
-                <div className="min-w-0 flex-1">
-                  <p className="text-sm font-medium">{actionLabel(entry)} {entry.entity.replaceAll("_", " ")}</p>
-                  <p className="text-xs text-muted-foreground">{formatTimestamp(entry.created_at)} · {entry.source}</p>
-                </div>
-                {supportsUndo(entry) ? (
-                  <Button type="button" size="sm" variant="outline" disabled={undoMutation.isPending} onClick={() => { void undo(entry); }}>
-                    <Undo2 className="h-3.5 w-3.5" /> Undo
-                  </Button>
-                ) : null}
-              </CardContent>
-            </Card>
-          ))}
-        </div>
+        <Card><CardContent className="p-4 text-sm text-destructive">{auditQuery.error.message}</CardContent></Card>
       )}
     </div>
   );

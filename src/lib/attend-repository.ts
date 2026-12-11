@@ -2581,10 +2581,10 @@ export function createSupabaseAttendBackend(client: SupabaseClient): AttendBacke
       const created = ExceptionSchema.parse(data);
       await this.writeAuditLog(userId, "exceptions", created.id, null, {
         date: created.date,
-        rule_id: created.rule_id === null ? null : created.rule_id,
+        rule_id: created.rule_id,
         action: created.action,
-        payload: created.payload === null || created.payload === undefined ? null : JSON.stringify(created.payload),
-        note: created.note === null ? null : created.note,
+        payload: JSON.stringify(created.payload),
+        note: created.note,
         source: created.source,
       }, "manual");
 
@@ -2858,6 +2858,10 @@ export function parseProfilesList(raw: ReadonlyArray<Profile>): ReadonlyArray<Pr
 
 const inFlightWindowSyncs = new Map<string, Promise<ReadonlyArray<NewClassInstance>>>();
 
+function instanceKey(instance: { readonly rule_id: string | null; readonly date: string }): string {
+  return (instance.rule_id ?? "none") + ":" + instance.date;
+}
+
 
 
 
@@ -2986,9 +2990,7 @@ export function syncWindowInstances(
     );
     const nowParts = params.nowParts ?? { date: params.todayKolkata, time: "23:59:59" };
     const bounds = getTwoWeekWindowBounds(params.todayKolkata, params.semStart, params.semEnd);
-    const instanceKey = (instance: { readonly rule_id: string | null; readonly date: string }): string =>
-      (instance.rule_id ?? "none") + ":" + instance.date;
-    const desiredKeys = new Set(upsertable.map(instanceKey));
+    const desiredKeys = new Set(upsertable.map((instance) => instanceKey(instance)));
     const exceptionUpdates: Array<Promise<ClassInstance>> = [];
     for (const exception of activeExceptions) {
       if (exception.action === "extra") { continue; }
@@ -3039,8 +3041,8 @@ export function syncWindowInstances(
     const stalePendingIds = existingInstances
       .filter((instance) => {
         if (!isFuturePendingInstance(instance, nowParts)) { return false; }
-      const insideWindow = bounds !== null && instance.date >= bounds.windowStart && instance.date <= bounds.windowEnd;
-      if (!insideWindow && instance.source === "rule") { return false; }
+        const insideWindow = bounds !== null && instance.date >= bounds.windowStart && instance.date <= bounds.windowEnd;
+        if (!insideWindow && instance.source === "rule") { return false; }
         const key = instanceKey(instance);
         return !desiredKeys.has(key);
       })
@@ -3509,7 +3511,7 @@ const SubjectAuditSchema = z.object({
   teachers: z.array(z.string()),
 });
 
-function parseCalendarEventAudit(data: unknown): CalendarEventMutationInput {
+function parseCalendarEventAudit(data: AuditLogData): CalendarEventMutationInput {
   const parsed = CalendarEventAuditSchema.parse(data);
   const rawTarget: unknown = parsed.scope_target === null ? null : JSON.parse(parsed.scope_target);
   return {
@@ -3524,7 +3526,7 @@ function parseCalendarEventAudit(data: unknown): CalendarEventMutationInput {
   };
 }
 
-function parseExceptionAudit(data: unknown): ExceptionMutationInput {
+function parseExceptionAudit(data: AuditLogData): ExceptionMutationInput {
   const parsed = ExceptionAuditSchema.parse(data);
   const rawPayload: unknown = parsed.payload === null ? {} : JSON.parse(parsed.payload);
   return {
@@ -3632,10 +3634,12 @@ export async function changeSectionWithBaselines(
   const completed: Array<(typeof updates)[number]> = [];
   let profileChanged = false;
   try {
-    for (const update of updates) {
+    const updateResults = await Promise.allSettled(updates.map(async (update) => {
       completed.push(update);
       await backend.updateSubject(params.userId, update.subject.id, update.input);
-    }
+    }));
+    const failedUpdate = updateResults.find((result) => result.status === "rejected");
+    if (failedUpdate !== undefined) { throw failedUpdate.reason; }
     const saved = await backend.saveOnboarding(params.userId, params.username, {
       program: profile.program ?? "",
       semester: profile.semester ?? 1,
@@ -3690,10 +3694,10 @@ function exceptionAuditData(e: z.infer<typeof ExceptionSchema> | null): AuditLog
   if (e === null) { return null; }
   return {
     date: e.date,
-    rule_id: e.rule_id === null ? null : e.rule_id,
+    rule_id: e.rule_id,
     action: e.action,
-    payload: e.payload === null || e.payload === undefined ? null : JSON.stringify(e.payload),
-    note: e.note === null ? null : e.note,
+    payload: JSON.stringify(e.payload),
+    note: e.note,
     source: e.source,
   };
 }

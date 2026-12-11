@@ -117,18 +117,25 @@ serve(async (req: Request): Promise<Response> => {
 
   let fileBase64: string | null = null;
   const contentType = req.headers.get("content-type") ?? "";
-  if (contentType.includes("multipart/form-data")) {
-    const formData = await req.formData();
-    const file = formData.get(FILE_KIND);
-    if (file instanceof File) {
-      const arrayBuffer = await file.arrayBuffer();
-      fileBase64 = arrayBufferToBase64(arrayBuffer);
+  try {
+    if (contentType.includes("multipart/form-data")) {
+      const formData = await req.formData();
+      const file = formData.get(FILE_KIND);
+      if (file instanceof File) {
+        if (file.type !== "application/pdf") {
+          return jsonResponse({ error: "Unsupported file type. Upload a PDF." }, 415);
+        }
+        const arrayBuffer = await file.arrayBuffer();
+        fileBase64 = arrayBufferToBase64(arrayBuffer);
+      }
+    } else {
+      const body = await req.json();
+      if (isRecord(body)) {
+        fileBase64 = asString(body.pdf_base64);
+      }
     }
-  } else {
-    const body = await req.json().catch(() => null);
-    if (isRecord(body)) {
-      fileBase64 = asString(body.pdf_base64);
-    }
+  } catch {
+    return jsonResponse({ error: "Invalid upload body." }, 400);
   }
   if (fileBase64 === null || fileBase64.length === 0) {
     return jsonResponse({ error: "No " + FILE_KIND + " provided." }, 400);

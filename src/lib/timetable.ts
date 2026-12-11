@@ -547,6 +547,7 @@ export function isDateSuppressed(events: ReadonlyArray<CalendarEvent>, dateStr: 
  *
  * @param events Calendar events for the user.
  * @param instance Class instance to check (date, start_time, end_time, subject_id).
+ * @param subjects Subjects used to resolve a subject code from subject_id.
  * @returns True when this instance should not occur on its date.
  */
 export function isInstanceSuppressedByCalendar(
@@ -574,20 +575,18 @@ export function isInstanceSuppressedByCalendar(
 
     if (event.scope === "single_slot" && event.start_date === instance.date) {
       const target = CalendarEventScopeTargetSchema.safeParse(event.scope_target);
-      if (target.success) {
-        const subjectCode = instance.subject_code ?? subjects.find((subject) => subject.id === instance.subject_id)?.code;
-        if (subjectCode !== undefined && target.data.subject_codes?.includes(subjectCode) === true) {
-          return true;
-        }
-        if (target.data.start_time !== undefined && target.data.end_time !== undefined) {
-          const eventStart = normalizeTimeString(target.data.start_time);
-          const eventEnd = normalizeTimeString(target.data.end_time);
-          const instanceStart = normalizeTimeString(instance.start_time);
-          const instanceEnd = normalizeTimeString(instance.end_time);
-          if (eventStart < instanceEnd && instanceStart < eventEnd) {
-            return true;
-          }
-        }
+      if (!target.success) { continue; }
+      const subjectCode = instance.subject_code ?? subjects.find((subject) => subject.id === instance.subject_id)?.code;
+      if (subjectCode !== undefined && target.data.subject_codes?.includes(subjectCode) === true) {
+        return true;
+      }
+      if (target.data.start_time === undefined || target.data.end_time === undefined) { continue; }
+      const eventStart = normalizeTimeString(target.data.start_time);
+      const eventEnd = normalizeTimeString(target.data.end_time);
+      const instanceStart = normalizeTimeString(instance.start_time);
+      const instanceEnd = normalizeTimeString(instance.end_time);
+      if (eventStart < instanceEnd && instanceStart < eventEnd) {
+        return true;
       }
     }
 

@@ -12,7 +12,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { useAuth } from "@/lib/auth-context";
 import type { CalendarEventMutationInput, CalendarEventScope, CalendarEventScopeTarget, CalendarEventType, ParsedCalendarResult } from "@/lib/domain";
 import { normalizeCalendarEventInput, normalizeParsedCalendar } from "@/lib/domain";
-import { clearOcrDraft, getOcrDraft, setOcrDraft } from "@/lib/ocr-draft";
+import { CalendarParserResponseSchema, clearOcrDraft, getOcrDraft, setOcrDraft } from "@/lib/ocr-draft";
 import { getSupabaseBrowserClient } from "@/lib/supabase/client";
 import { getRequiredBackend, useCreateCalendarEventMutation } from "@/lib/use-attend-data";
 
@@ -64,11 +64,12 @@ function eventInput(event: EditableEvent): CalendarEventMutationInput {
     const codes = event.target.subject_codes.split(",").map((code) => code.trim()).filter((code) => code.length > 0);
     const hasTime = event.target.start_time.length > 0 && event.target.end_time.length > 0 && event.target.end_time > event.target.start_time;
     if (codes.length === 0 && !hasTime) { throw new Error("Single-slot events need subject codes or a valid time range."); }
-    scopeTarget = {
-      date: event.start_date,
-      ...(codes.length > 0 ? { subject_codes: codes } : {}),
-      ...(hasTime ? { start_time: event.target.start_time, end_time: event.target.end_time } : {}),
-    };
+    scopeTarget = { date: event.start_date };
+    if (codes.length > 0) { scopeTarget.subject_codes = codes; }
+    if (hasTime) {
+      scopeTarget.start_time = event.target.start_time;
+      scopeTarget.end_time = event.target.end_time;
+    }
   }
   return {
     title: event.title.trim(),
@@ -105,10 +106,11 @@ function CalendarImportPage(): ReactElement {
     try {
       const client = getSupabaseBrowserClient();
       if (client === null) { throw new Error("Supabase is not configured."); }
-      const response = await client.functions.invoke("parse-calendar-pdf", {
+      const response = CalendarParserResponseSchema.parse(await client.functions.invoke("parse-calendar-pdf", {
         body: { pdf_base64: draft.base64 },
-      });
+      }));
       if (response.error !== null) { throw new Error(response.error.message); }
+      if (response.data === null) { throw new Error("The parser returned no calendar events."); }
       const parsed = normalizeParsedCalendar(response.data);
       const next = { kind: "calendar", parsed, base64: draft.base64 } as const;
       setOcrDraft(next);
@@ -132,13 +134,18 @@ function CalendarImportPage(): ReactElement {
       const existing = await backend.listCalendarEvents(ownerId);
       const keys = new Set(existing.map((event) => [event.type, event.title, event.start_date, event.scope].join("|")));
       const eventIds: Array<string> = [];
-      for (const input of inputs) {
+      const pendingInputs = inputs.filter((input) => {
         const key = [input.type, input.title, input.start_date, input.scope].join("|");
-        if (keys.has(key)) { continue; }
-        const created = await createEvent.mutateAsync(input);
+        if (keys.has(key)) { return false; }
         keys.add(key);
-        eventIds.push(created.id);
+        return true;
+      });
+      const eventResults = await Promise.allSettled(pendingInputs.map((input) => createEvent.mutateAsync(input)));
+      for (const result of eventResults) {
+        if (result.status === "fulfilled") { eventIds.push(result.value.id); }
       }
+      const failedEvent = eventResults.find((result) => result.status === "rejected");
+      if (failedEvent !== undefined) { throw failedEvent.reason; }
       await backend.writeAuditLog(ownerId, "calendar_pdf_import", crypto.randomUUID(), null, {
         counts: { events: eventIds.length },
         item_ids: { event_ids: eventIds },

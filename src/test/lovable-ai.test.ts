@@ -1,16 +1,22 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { z } from "zod";
 
 import { parseDocumentWithLovable } from "../../supabase/functions/_shared/lovable-ai";
 
-function request(): Promise<unknown> {
-  return parseDocumentWithLovable({
+const TestResultSchema = z.union([
+  z.object({ slots: z.array(z.never()), subjects: z.array(z.never()) }),
+  z.object({ events: z.array(z.never()) }),
+]);
+
+async function request(): Promise<z.infer<typeof TestResultSchema>> {
+  return TestResultSchema.parse(await parseDocumentWithLovable({
     apiKey: "server-only-test-key",
     systemPrompt: "Extract data.",
     userPrompt: "Read this image.",
     attachment: { type: "image_url", image_url: { url: "data:image/jpeg;base64,abc" } },
     schemaName: "test_result",
     schema: { type: "object" },
-  });
+  }));
 }
 
 afterEach(() => {
@@ -29,8 +35,9 @@ describe("Lovable AI document parsing", () => {
     expect(url).toBe("https://ai.gateway.lovable.dev/v1/chat/completions");
     expect(init?.method).toBe("POST");
     expect(init?.headers).toMatchObject({ Authorization: "Bearer server-only-test-key" });
-    expect(String(init?.body)).toContain("google/gemini-2.5-flash");
-    expect(String(init?.body)).toContain("data:image/jpeg;base64,abc");
+    const body = z.string().parse(init?.body);
+    expect(body).toContain("google/gemini-2.5-flash");
+    expect(body).toContain("data:image/jpeg;base64,abc");
   });
 
   it("accepts fenced JSON but rejects malformed provider data", async () => {

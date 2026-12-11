@@ -1,1 +1,0 @@
-const fs=require("fs");const C="\r\n";const s=fs.readFileSync("src/routes/_app/timetable.tsx","utf8");const i1=s.indexOf("  const handleConfirmDelete = async (): Promise<void> => {");const i2=s.indexOf("  const selectedSubjectTeachers");console.log(s.slice(i1,i2));

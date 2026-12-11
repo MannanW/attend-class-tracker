@@ -1,3 +1,5 @@
+import { z } from "zod";
+
 export const MAX_IMAGE_MB = 8;
 export const MAX_PDF_MB = 10;
 export const MAX_IMAGE_DIMENSION = 1600;
@@ -34,13 +36,14 @@ export function fileToBase64(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.addEventListener("load", (): void => {
-      if (typeof reader.result !== "string") {
+      const result = z.string().safeParse(reader.result);
+      if (!result.success) {
         reject(new Error("Could not read file."));
         return;
       }
-      resolve(reader.result.split(",")[1] ?? "");
+      resolve(result.data.split(",")[1] ?? "");
     });
-    reader.addEventListener("error", (): void => reject(new Error("Could not read file.")));
+    reader.addEventListener("error", (): void => { reject(new Error("Could not read file.")); });
     reader.readAsDataURL(file);
   });
 }

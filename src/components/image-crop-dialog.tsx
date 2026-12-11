@@ -8,6 +8,15 @@ import type { ImageCrop } from "@/lib/image-utils";
 type Point = { readonly x: number; readonly y: number };
 type Selection = Point & { readonly width: number; readonly height: number };
 
+function pointFromEvent(event: ReactPointerEvent<HTMLCanvasElement>): Point {
+  const canvas = event.currentTarget;
+  const bounds = canvas.getBoundingClientRect();
+  return {
+    x: Math.max(0, Math.min(canvas.width, (event.clientX - bounds.left) * canvas.width / bounds.width)),
+    y: Math.max(0, Math.min(canvas.height, (event.clientY - bounds.top) * canvas.height / bounds.height)),
+  };
+}
+
 export function ImageCropDialog(props: {
   readonly file: File;
   readonly onCancel: () => void;
@@ -57,15 +66,6 @@ export function ImageCropDialog(props: {
     context.lineWidth = 2;
     context.strokeRect(selection.x, selection.y, selection.width, selection.height);
   }, [image, selection]);
-
-  const pointFromEvent = (event: ReactPointerEvent<HTMLCanvasElement>): Point => {
-    const canvas = event.currentTarget;
-    const bounds = canvas.getBoundingClientRect();
-    return {
-      x: Math.max(0, Math.min(canvas.width, (event.clientX - bounds.left) * canvas.width / bounds.width)),
-      y: Math.max(0, Math.min(canvas.height, (event.clientY - bounds.top) * canvas.height / bounds.height)),
-    };
-  };
 
   const updateSelection = (end: Point): void => {
     const start = startRef.current;

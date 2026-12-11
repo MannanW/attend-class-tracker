@@ -41,7 +41,7 @@ import { useAuth } from "@/lib/auth-context";
 import { getSupabaseBrowserClient } from "@/lib/supabase/client";
 import { validateImageFile, downscaleImageFile } from "@/lib/image-utils";
 import type { ImageCrop } from "@/lib/image-utils";
-import { setOcrDraft } from "@/lib/ocr-draft";
+import { setOcrDraft, TimetableParserResponseSchema } from "@/lib/ocr-draft";
 import type {
   RecurrenceType,
   SubjectWithTeachers,
@@ -275,10 +275,11 @@ function TimetablePage(): ReactElement {
       const client = getSupabaseBrowserClient();
       if (client === null) { throw new Error("Supabase is not configured."); }
       const base64 = await downscaleImageFile(file, crop);
-      const response = await client.functions.invoke("parse-timetable", {
+      const response = TimetableParserResponseSchema.parse(await client.functions.invoke("parse-timetable", {
         body: { image_base64: base64 },
-      });
+      }));
       if (response.error !== null) { throw new Error(response.error.message); }
+      if (response.data === null) { throw new Error("The parser returned no timetable."); }
       const parsed = normalizeParsedTimetable(response.data);
       setOcrDraft({ kind: "timetable", parsed, base64 });
       await navigate({ to: "/timetable-import" });
@@ -369,7 +370,7 @@ function TimetablePage(): ReactElement {
           type="button"
           size="sm"
           disabled={importing || subjects.length === 0}
-          onClick={() => { void fileInputRef.current?.click(); }}
+          onClick={() => { fileInputRef.current?.click(); }}
           className="gap-1.5"
         >
           <Upload className="h-4 w-4" />

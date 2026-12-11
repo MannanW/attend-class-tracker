@@ -12,7 +12,7 @@ import { useAuth } from "@/lib/auth-context";
 import type { ParsedTimetableResult, SubjectType } from "@/lib/domain";
 import { normalizeParsedTimetable } from "@/lib/domain";
 import { getMondayOfWeek, normalizeTimeString } from "@/lib/kolkata-date";
-import { clearOcrDraft, getOcrDraft, setOcrDraft } from "@/lib/ocr-draft";
+import { clearOcrDraft, getOcrDraft, setOcrDraft, TimetableParserResponseSchema } from "@/lib/ocr-draft";
 import { getSupabaseBrowserClient } from "@/lib/supabase/client";
 import { getRequiredBackend, useCreateSubjectMutation, useCreateTimetableRuleMutation } from "@/lib/use-attend-data";
 
@@ -69,7 +69,7 @@ function teachers(value: string): ReadonlyArray<string> {
 function validateImportInputs(
   inputSubjects: ReadonlyArray<EditableSubject>,
   inputSlots: ReadonlyArray<EditableSlot>,
-): { readonly subjects: ReadonlyArray<EditableSubject>; readonly slots: ReadonlyArray<EditableSlot> } {
+) {
   const seenCodes = new Set<string>();
   const validatedSubjects = inputSubjects.map((subject) => {
     const code = subject.code.trim();
@@ -128,10 +128,11 @@ function TimetableImportPage(): ReactElement {
     try {
       const client = getSupabaseBrowserClient();
       if (client === null) { throw new Error("Supabase is not configured."); }
-      const response = await client.functions.invoke("parse-timetable", {
+      const response = TimetableParserResponseSchema.parse(await client.functions.invoke("parse-timetable", {
         body: { image_base64: draft.base64 },
-      });
+      }));
       if (response.error !== null) { throw new Error(response.error.message); }
+      if (response.data === null) { throw new Error("The parser returned no timetable."); }
       const parsed = normalizeParsedTimetable(response.data);
       const next = { kind: "timetable", parsed, base64: draft.base64 } as const;
       setOcrDraft(next);
@@ -159,14 +160,10 @@ function TimetableImportPage(): ReactElement {
       const existingSubjects = await backend.listSubjectsWithTeachers(ownerId);
       const subjectIds = new Map(existingSubjects.map((subject) => [subject.code.trim().toLowerCase(), subject.id]));
       const subjectIdsCreated: Array<string> = [];
-      const seenCodes = new Set<string>();
-      for (const subject of validated.subjects) {
-        const key = subject.code.trim().toLowerCase();
-        if (key.length === 0 || subject.name.trim().length === 0) { throw new Error("Every subject needs a code and name."); }
-        if (seenCodes.has(key)) { throw new Error("Duplicate subject code: " + subject.code); }
-        seenCodes.add(key);
-        if (!subjectIds.has(key)) {
-          const created = await createSubject.mutateAsync({
+      const subjectsToCreate = validated.subjects.filter((subject) => !subjectIds.has(subject.code.trim().toLowerCase()));
+      const subjectResults = await Promise.allSettled(subjectsToCreate.map(async (subject) => ({
+        subject,
+        created: await createSubject.mutateAsync({
             code: subject.code.trim(),
             name: subject.name.trim(),
             type: subject.type,
@@ -174,11 +171,16 @@ function TimetableImportPage(): ReactElement {
             is_mandatory: true,
             counts_as: subject.counts_as,
             color: "sky",
-          });
-          subjectIds.set(key, created.id);
-          subjectIdsCreated.push(created.id);
+        }),
+      })));
+      for (const result of subjectResults) {
+        if (result.status === "fulfilled") {
+          subjectIds.set(result.value.subject.code.trim().toLowerCase(), result.value.created.id);
+          subjectIdsCreated.push(result.value.created.id);
         }
       }
+      const failedSubject = subjectResults.find((result) => result.status === "rejected");
+      if (failedSubject !== undefined) { throw failedSubject.reason; }
       const existingRules = await backend.listTimetableRules(ownerId);
       const ruleKeys = new Set(existingRules.map((rule) => [
         rule.subject_id,
@@ -190,7 +192,7 @@ function TimetableImportPage(): ReactElement {
         rule.anchor_week_start,
       ].join("|")));
       const ruleIds: Array<string> = [];
-      for (const slot of validated.slots) {
+      const pendingRules = validated.slots.flatMap((slot) => {
         const subjectId = subjectIds.get(slot.subject_code.trim().toLowerCase());
         if (subjectId === undefined) { throw new Error("Slot has an unknown subject: " + slot.subject_code); }
         const startTime = normalizeTimeString(slot.start_time);
@@ -200,8 +202,9 @@ function TimetableImportPage(): ReactElement {
           ? getMondayOfWeek(slot.anchor_week_start ?? semStart)
           : getMondayOfWeek(semStart);
         const key = [subjectId, slot.day, startTime, endTime, semStart, slot.recurrence, anchor].join("|");
-        if (ruleKeys.has(key)) { continue; }
-        const created = await createRule.mutateAsync({
+        if (ruleKeys.has(key)) { return []; }
+        ruleKeys.add(key);
+        return [{
           subject_id: subjectId,
           day_of_week: slot.day,
           start_time: startTime,
@@ -212,10 +215,14 @@ function TimetableImportPage(): ReactElement {
           anchor_week_start: anchor,
           valid_from: semStart,
           valid_to: semEnd,
-        });
-        ruleKeys.add(key);
-        ruleIds.push(created.id);
+        }];
+      });
+      const ruleResults = await Promise.allSettled(pendingRules.map((input) => createRule.mutateAsync(input)));
+      for (const result of ruleResults) {
+        if (result.status === "fulfilled") { ruleIds.push(result.value.id); }
       }
+      const failedRule = ruleResults.find((result) => result.status === "rejected");
+      if (failedRule !== undefined) { throw failedRule.reason; }
       await backend.writeAuditLog(ownerId, "timetable_image_import", crypto.randomUUID(), null, {
         counts: { subjects: subjectIdsCreated.length, rules: ruleIds.length },
         item_ids: { subject_ids: subjectIdsCreated, rule_ids: ruleIds },

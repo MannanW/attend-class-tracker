@@ -7,7 +7,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import type { Exception, ExceptionAction, ExceptionMutationInput } from "@/lib/domain";
+import type { Exception, ExceptionAction, ExceptionMutationInput, ExceptionPayload } from "@/lib/domain";
 import { ExceptionActionSchema } from "@/lib/domain";
 import { formatShortDate, getTodayKolkataDate } from "@/lib/kolkata-date";
 import { doesRuleMatchDate } from "@/lib/timetable";
@@ -28,13 +28,11 @@ const ACTION_LABELS: Readonly<Record<ExceptionAction, string>> = {
   teacher_change: "Teacher change",
 };
 
-const DAY_LABELS: Readonly<Record<number, string>> = {
-  1: "Mon",
-  2: "Tue",
-  3: "Wed",
-  4: "Thu",
-  5: "Fri",
-};
+const DAY_LABELS = ["", "Mon", "Tue", "Wed", "Thu", "Fri"];
+
+function dateInSemester(value: string, semStart: string | null, semEnd: string | null): boolean {
+  return (semStart === null || value >= semStart) && (semEnd === null || value <= semEnd);
+}
 
 function teacherNames(value: string): ReadonlyArray<string> {
   return value.split(",").map((name) => name.trim()).filter((name) => name.length > 0);
@@ -107,9 +105,8 @@ export function ScheduleExceptions(props: {
       setError("Choose an existing timetable rule.");
       return;
     }
-    const dateInSemester = (value: string): boolean =>
-      (props.semStart === null || value >= props.semStart) && (props.semEnd === null || value <= props.semEnd);
-    if (!dateInSemester(date) || (action === "move" && !dateInSemester(targetDate))) {
+    if (!dateInSemester(date, props.semStart, props.semEnd) ||
+      (action === "move" && !dateInSemester(targetDate, props.semStart, props.semEnd))) {
       setError("Exception dates must stay within the semester.");
       return;
     }
@@ -121,20 +118,21 @@ export function ScheduleExceptions(props: {
       setError("This rule already has a class on the target date. Choose another date.");
       return;
     }
+    const payload: ExceptionPayload = {};
+    if (action === "move") { payload.date = targetDate; }
+    if ((action === "move" || action === "extra") && startTime.length > 0) {
+      payload.start_time = startTime;
+      payload.end_time = endTime;
+    }
+    if ((action === "extra" || action === "room_change") && location.trim().length > 0) {
+      payload.location = location.trim();
+    }
+    if (action === "extra" || action === "teacher_change") { payload.teachers = [...teacherNames(teachers)]; }
     const input: ExceptionMutationInput = {
       date,
       rule_id: ruleId,
       action,
-      payload: {
-        ...(action === "move" ? { date: targetDate } : {}),
-        ...((action === "move" || action === "extra") && startTime.length > 0
-          ? { start_time: startTime, end_time: endTime }
-          : {}),
-        ...((action === "extra" || action === "room_change") && location.trim().length > 0
-          ? { location: location.trim() }
-          : {}),
-        ...(action === "extra" || action === "teacher_change" ? { teachers: [...teacherNames(teachers)] } : {}),
-      },
+      payload,
       note: note.trim().length === 0 ? null : note.trim(),
       source: "manual",
     };
@@ -146,8 +144,16 @@ export function ScheduleExceptions(props: {
         await updateMutation.mutateAsync({ exceptionId: editingId, input });
       }
       resetForm();
-    } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "Could not save exception.");
+    } catch (error_) {
+      setError(error_ instanceof Error ? error_.message : "Could not save exception.");
+    }
+  };
+
+  const removeException = async (exceptionId: string): Promise<void> => {
+    try {
+      await deleteMutation.mutateAsync(exceptionId);
+    } catch (error_) {
+      setError(error_ instanceof Error ? error_.message : "Could not delete exception.");
     }
   };
 
@@ -181,7 +187,7 @@ export function ScheduleExceptions(props: {
                   <p className="text-muted-foreground">{formatShortDate(exception.date)}{exception.note === null ? "" : ` · ${exception.note}`}</p>
                 </div>
                 <Button type="button" size="icon" variant="ghost" aria-label="Edit exception" onClick={() => { editException(exception); }}><Pencil className="h-3.5 w-3.5" /></Button>
-                <Button type="button" size="icon" variant="ghost" aria-label="Delete exception" disabled={deleteMutation.isPending} onClick={() => { void deleteMutation.mutateAsync(exception.id).catch((caught) => { setError(caught instanceof Error ? caught.message : "Could not delete exception."); }); }}><Trash2 className="h-3.5 w-3.5" /></Button>
+                <Button type="button" size="icon" variant="ghost" aria-label="Delete exception" disabled={deleteMutation.isPending} onClick={() => { void removeException(exception.id); }}><Trash2 className="h-3.5 w-3.5" /></Button>
               </div>
             );
           })}

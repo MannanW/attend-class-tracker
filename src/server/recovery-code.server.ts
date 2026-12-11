@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import type { SupabaseClient } from "@supabase/supabase-js";
 
 import { compare, hash } from "bcryptjs";
+import { z } from "zod";
 
 import {
   isValidUsername,
@@ -18,6 +19,19 @@ import {
 
 const RECOVERY_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 const BCRYPT_ROUNDS = 10;
+const RecoveryErrorSchema = z.object({ message: z.string() });
+const ProfileLookupResponseSchema = z.object({
+  data: z.object({ id: z.uuid() }).nullable(),
+  error: RecoveryErrorSchema.nullable(),
+});
+const RecoveryCodeLookupResponseSchema = z.object({
+  data: z.object({ user_id: z.uuid(), code_hash: z.string().nullable() }).nullable(),
+  error: RecoveryErrorSchema.nullable(),
+});
+const RecoveryRotationResponseSchema = z.object({
+  data: z.boolean().nullable(),
+  error: RecoveryErrorSchema.nullable(),
+});
 
 export function generateRecoveryCode(): string {
   const bytes = randomBytes(12);
@@ -177,29 +191,31 @@ async function verifyRecoveryCodeDetails(
   if (!isValidUsername(normalizedUsername)) {
     return null;
   }
-  const { data: profile, error: profileError } = await adminClient
+  const profileResponse = ProfileLookupResponseSchema.parse(await adminClient
     .from("profiles")
     .select("id")
     .eq("username", normalizedUsername)
-    .maybeSingle();
-  if (profileError !== null) {
-    throw new Error(`Could not verify recovery code: ${formatError(profileError)}`);
+    .maybeSingle());
+  if (profileResponse.error !== null) {
+    throw new Error(`Could not verify recovery code: ${formatError(profileResponse.error)}`);
   }
+  const profile = profileResponse.data;
   if (profile === null) {
     return null;
   }
-  const { data: codeRow, error: codeError } = await adminClient
+  const codeResponse = RecoveryCodeLookupResponseSchema.parse(await adminClient
     .from("recovery_codes")
     .select("user_id, code_hash")
     .eq("user_id", profile.id)
-    .maybeSingle();
-  if (codeError !== null) {
-    throw new Error(`Could not verify recovery code: ${formatError(codeError)}`);
+    .maybeSingle());
+  if (codeResponse.error !== null) {
+    throw new Error(`Could not verify recovery code: ${formatError(codeResponse.error)}`);
   }
+  const codeRow = codeResponse.data;
   if (codeRow === null || codeRow.code_hash === null) {
     return null;
   }
-  const codeHash = String(codeRow.code_hash);
+  const codeHash = codeRow.code_hash;
   const isValid = await compare(params.recoveryCode.trim().toUpperCase(), codeHash);
   return isValid ? { userId: profile.id, codeHash } : null;
 }
@@ -241,15 +257,15 @@ export async function resetPasswordWithRecoveryCodeServer(params: {
     throw new Error("Invalid or expired recovery code.");
   }
   const replacementHash = await hashRecoveryCodeServerSide(generateRecoveryCode());
-  const { data: rotated, error: rotateError } = await adminClient.rpc("rotate_recovery_code_for_reset", {
+  const rotateResponse = RecoveryRotationResponseSchema.parse(await adminClient.rpc("rotate_recovery_code_for_reset", {
     p_user_id: verification.userId,
     p_expected_hash: verification.codeHash,
     p_replacement_hash: replacementHash,
-  });
-  if (rotateError !== null) {
-    throw new Error(`Could not invalidate recovery code: ${formatError(rotateError)}`);
+  }));
+  if (rotateResponse.error !== null) {
+    throw new Error(`Could not invalidate recovery code: ${formatError(rotateResponse.error)}`);
   }
-  if (rotated !== true) {
+  if (rotateResponse.data !== true) {
     throw new Error("Invalid or expired recovery code.");
   }
   const { error: updateError } = await adminClient.auth.admin.updateUserById(
@@ -257,13 +273,13 @@ export async function resetPasswordWithRecoveryCodeServer(params: {
     { password: params.newPassword },
   );
   if (updateError !== null) {
-    const { data: restored, error: rollbackError } = await adminClient.rpc("rotate_recovery_code_for_reset", {
+    const rollbackResponse = RecoveryRotationResponseSchema.parse(await adminClient.rpc("rotate_recovery_code_for_reset", {
       p_user_id: verification.userId,
       p_expected_hash: replacementHash,
       p_replacement_hash: verification.codeHash,
-    });
-    if (rollbackError !== null || restored !== true) {
-      throw new Error(`Could not reset password or restore recovery code: ${formatError(updateError)}; ${formatError(rollbackError)}`);
+    }));
+    if (rollbackResponse.error !== null || rollbackResponse.data !== true) {
+      throw new Error(`Could not reset password or restore recovery code: ${formatError(updateError)}; ${formatError(rollbackResponse.error)}`);
     }
     throw new Error(`Could not reset password: ${formatError(updateError)}`);
   }

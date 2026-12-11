@@ -1,23 +1,8 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { z } from "zod";
 
 const USER_ID = "aaaaaaaa-1111-4111-8111-111111111111";
 const RECOVERY_CODE = "ATTEND-ABCD-EFGH-JKLM";
-
-const mocks = vi.hoisted(() => ({
-  from: vi.fn(),
-  rpc: vi.fn(),
-  updateUserById: vi.fn(),
-  codeHash: "",
-}));
-
-vi.mock("@/server/supabase-admin.server", () => ({
-  createSupabaseServerAnonClient: vi.fn(),
-  createSupabaseAdminClient: () => ({
-    from: mocks.from,
-    rpc: mocks.rpc,
-    auth: { admin: { updateUserById: mocks.updateUserById } },
-  }),
-}));
 
 import {
   hashRecoveryCodeServerSide,
@@ -25,48 +10,59 @@ import {
   verifyRecoveryCodeServer,
 } from "@/server/recovery-code.server";
 
-function installFakeDatabase(): void {
-  mocks.from.mockImplementation((table: string) => {
-    if (table === "profiles") {
-      return {
-        select: () => ({
-          eq: () => ({
-            maybeSingle: () => Promise.resolve({ data: { id: USER_ID }, error: null }),
-          }),
-        }),
-      };
-    }
-    if (table === "recovery_codes") {
-      return {
-        select: () => ({
-          eq: () => ({
-            maybeSingle: () => Promise.resolve({
-              data: mocks.codeHash.length === 0 ? null : { user_id: USER_ID, code_hash: mocks.codeHash },
-              error: null,
-            }),
-          }),
-        }),
-      };
-    }
-    throw new Error("Unexpected table: " + table);
-  });
+let codeHash = "";
+let failAuthUpdate = false;
+const authUpdates: Array<{ readonly id: string; readonly password: string }> = [];
+const RotationSchema = z.object({
+  p_expected_hash: z.string(),
+  p_replacement_hash: z.string(),
+});
+
+function installFakeSupabase(): void {
+  const fetchMock = vi.fn<(input: RequestInfo | URL, init?: RequestInit) => Promise<Response>>()
+    .mockImplementation((input, init) => {
+      const url = new URL(z.string().parse(input));
+      if (url.pathname === "/rest/v1/profiles") {
+        return Promise.resolve(Response.json({ id: USER_ID }));
+      }
+      if (url.pathname === "/rest/v1/recovery_codes") {
+        return Promise.resolve(Response.json(codeHash.length === 0 ? null : { user_id: USER_ID, code_hash: codeHash }));
+      }
+      if (url.pathname === "/rest/v1/rpc/rotate_recovery_code_for_reset") {
+        const body = RotationSchema.parse(JSON.parse(z.string().parse(init?.body)));
+        if (body.p_expected_hash !== codeHash) {
+          return Promise.resolve(Response.json(false));
+        }
+        codeHash = body.p_replacement_hash;
+        return Promise.resolve(Response.json(true));
+      }
+      if (url.pathname.startsWith("/auth/v1/admin/users/")) {
+        if (failAuthUpdate) {
+          return Promise.resolve(Response.json({ message: "Auth unavailable" }, { status: 500 }));
+        }
+        const id = z.uuid().parse(url.pathname.split("/").at(-1));
+        const body = z.object({ password: z.string() }).parse(JSON.parse(z.string().parse(init?.body)));
+        authUpdates.push({ id, password: body.password });
+        return Promise.resolve(Response.json({ user: { id } }));
+      }
+      return Promise.resolve(Response.json({ message: "Not found" }, { status: 404 }));
+    });
+  vi.stubGlobal("fetch", fetchMock);
 }
 
 beforeEach(async () => {
-  vi.clearAllMocks();
-  mocks.codeHash = await hashRecoveryCodeServerSide(RECOVERY_CODE);
-  mocks.updateUserById.mockResolvedValue({ error: null });
-  mocks.rpc.mockImplementation((_name: string, params: {
-    readonly p_expected_hash: string;
-    readonly p_replacement_hash: string;
-  }) => {
-    if (params.p_expected_hash !== mocks.codeHash) {
-      return Promise.resolve({ data: false, error: null });
-    }
-    mocks.codeHash = params.p_replacement_hash;
-    return Promise.resolve({ data: true, error: null });
-  });
-  installFakeDatabase();
+  codeHash = await hashRecoveryCodeServerSide(RECOVERY_CODE);
+  failAuthUpdate = false;
+  authUpdates.length = 0;
+  vi.stubEnv("SUPABASE_URL", "https://attend.test");
+  vi.stubEnv("SUPABASE_ANON_KEY", "anon-test-key");
+  vi.stubEnv("SUPABASE_SERVICE_ROLE_KEY", "service-test-key");
+  installFakeSupabase();
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
 });
 
 describe("recovery-code password reset", () => {
@@ -82,32 +78,32 @@ describe("recovery-code password reset", () => {
   });
 
   it("updates the password and rotates the code so it cannot be reused", async () => {
-    const previousHash = mocks.codeHash;
+    const previousHash = codeHash;
     await expect(resetPasswordWithRecoveryCodeServer({
       username: "student",
       recoveryCode: RECOVERY_CODE,
       newPassword: "new-password",
     })).resolves.toEqual({ reset: true });
-    expect(mocks.updateUserById).toHaveBeenCalledWith(USER_ID, { password: "new-password" });
-    expect(mocks.codeHash).not.toBe(previousHash);
-    expect(mocks.codeHash).not.toBeNull();
+    expect(authUpdates).toEqual([{ id: USER_ID, password: "new-password" }]);
+    expect(codeHash).not.toBe(previousHash);
+    expect(codeHash.length).toBeGreaterThan(0);
     await expect(resetPasswordWithRecoveryCodeServer({
       username: "student",
       recoveryCode: RECOVERY_CODE,
       newPassword: "another-password",
     })).rejects.toThrow("Invalid or expired recovery code");
-    expect(mocks.updateUserById).toHaveBeenCalledTimes(1);
+    expect(authUpdates).toHaveLength(1);
   });
 
   it("restores the recovery code when the Auth password update fails", async () => {
-    const previousHash = mocks.codeHash;
-    mocks.updateUserById.mockResolvedValue({ error: { message: "Auth unavailable" } });
+    const previousHash = codeHash;
+    failAuthUpdate = true;
     await expect(resetPasswordWithRecoveryCodeServer({
       username: "student",
       recoveryCode: RECOVERY_CODE,
       newPassword: "new-password",
     })).rejects.toThrow("Could not reset password");
-    expect(mocks.codeHash).toBe(previousHash);
+    expect(codeHash).toBe(previousHash);
     await expect(verifyRecoveryCodeServer({
       username: "student",
       recoveryCode: RECOVERY_CODE,
