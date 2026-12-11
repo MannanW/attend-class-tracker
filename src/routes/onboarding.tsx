@@ -138,8 +138,9 @@ function OnboardingPage(): ReactElement {
     }
 
     setSaving(true);
+    const backend = createSupabaseAttendBackend(client);
+    const createdSubjectIds: Array<string> = [];
     try {
-      const backend = createSupabaseAttendBackend(client);
       const parsedMeta = SessionMetadataSchema.safeParse(user.user_metadata);
       const username =
         profile?.username ??
@@ -147,17 +148,9 @@ function OnboardingPage(): ReactElement {
           parsedMeta.success ? parsedMeta.data.username : undefined,
           user.email,
         );
-      const savedProfile = await backend.saveOnboarding(user.id, username, {
-        program: program.trim(),
-        semester: parsedSemester,
-        section: section.trim(),
-        sem_start: semStart,
-        sem_end: semEnd.length > 0 ? semEnd : null,
-        tracking_start_date: joiningMidsemester ? trackingStartDate : semStart,
-      });
       if (joiningMidsemester) {
         for (const subject of baselines) {
-          await backend.createSubject(user.id, {
+          const created = await backend.createSubject(user.id, {
             code: subject.code,
             name: subject.name,
             type: "theory",
@@ -168,12 +161,22 @@ function OnboardingPage(): ReactElement {
             baseline_held: subject.held,
             baseline_attended: subject.attended,
           });
+          createdSubjectIds.push(created.id);
         }
       }
+      const savedProfile = await backend.saveOnboarding(user.id, username, {
+        program: program.trim(),
+        semester: parsedSemester,
+        section: section.trim(),
+        sem_start: semStart,
+        sem_end: semEnd.length > 0 ? semEnd : null,
+        tracking_start_date: joiningMidsemester ? trackingStartDate : semStart,
+      });
       setProfileState(savedProfile);
       toast.success("Semester setup complete");
       await navigate({ to: "/", replace: true });
     } catch (error) {
+      await Promise.allSettled(createdSubjectIds.map((subjectId) => backend.deleteSubject(user.id, subjectId)));
       setErrorMsg(error instanceof Error ? error.message : "Could not save setup.");
     } finally {
       setSaving(false);

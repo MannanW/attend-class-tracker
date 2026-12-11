@@ -241,17 +241,15 @@ export async function resetPasswordWithRecoveryCodeServer(params: {
     throw new Error("Invalid or expired recovery code.");
   }
   const replacementHash = await hashRecoveryCodeServerSide(generateRecoveryCode());
-  const { data: rotated, error: rotateError } = await adminClient
-    .from("recovery_codes")
-    .update({ code_hash: replacementHash })
-    .eq("user_id", verification.userId)
-    .eq("code_hash", verification.codeHash)
-    .select("user_id")
-    .maybeSingle();
+  const { data: rotated, error: rotateError } = await adminClient.rpc("rotate_recovery_code_for_reset", {
+    p_user_id: verification.userId,
+    p_expected_hash: verification.codeHash,
+    p_replacement_hash: replacementHash,
+  });
   if (rotateError !== null) {
     throw new Error(`Could not invalidate recovery code: ${formatError(rotateError)}`);
   }
-  if (rotated === null) {
+  if (rotated !== true) {
     throw new Error("Invalid or expired recovery code.");
   }
   const { error: updateError } = await adminClient.auth.admin.updateUserById(
@@ -259,14 +257,12 @@ export async function resetPasswordWithRecoveryCodeServer(params: {
     { password: params.newPassword },
   );
   if (updateError !== null) {
-    const { data: restored, error: rollbackError } = await adminClient
-      .from("recovery_codes")
-      .update({ code_hash: verification.codeHash })
-      .eq("user_id", verification.userId)
-      .eq("code_hash", replacementHash)
-      .select("user_id")
-      .maybeSingle();
-    if (rollbackError !== null || restored === null) {
+    const { data: restored, error: rollbackError } = await adminClient.rpc("rotate_recovery_code_for_reset", {
+      p_user_id: verification.userId,
+      p_expected_hash: replacementHash,
+      p_replacement_hash: verification.codeHash,
+    });
+    if (rollbackError !== null || restored !== true) {
       throw new Error(`Could not reset password or restore recovery code: ${formatError(updateError)}; ${formatError(rollbackError)}`);
     }
     throw new Error(`Could not reset password: ${formatError(updateError)}`);

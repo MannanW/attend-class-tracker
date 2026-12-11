@@ -5,6 +5,7 @@ const RECOVERY_CODE = "ATTEND-ABCD-EFGH-JKLM";
 
 const mocks = vi.hoisted(() => ({
   from: vi.fn(),
+  rpc: vi.fn(),
   updateUserById: vi.fn(),
   codeHash: "",
 }));
@@ -13,6 +14,7 @@ vi.mock("@/server/supabase-admin.server", () => ({
   createSupabaseServerAnonClient: vi.fn(),
   createSupabaseAdminClient: () => ({
     from: mocks.from,
+    rpc: mocks.rpc,
     auth: { admin: { updateUserById: mocks.updateUserById } },
   }),
 }));
@@ -44,21 +46,6 @@ function installFakeDatabase(): void {
             }),
           }),
         }),
-        update: (values: { readonly code_hash: string }) => ({
-          eq: () => ({
-            eq: (_column: string, expectedHash: string) => ({
-              select: () => ({
-                maybeSingle: () => {
-                  if (expectedHash !== mocks.codeHash) {
-                    return Promise.resolve({ data: null, error: null });
-                  }
-                  mocks.codeHash = values.code_hash;
-                  return Promise.resolve({ data: { user_id: USER_ID }, error: null });
-                },
-              }),
-            }),
-          }),
-        }),
       };
     }
     throw new Error("Unexpected table: " + table);
@@ -69,6 +56,16 @@ beforeEach(async () => {
   vi.clearAllMocks();
   mocks.codeHash = await hashRecoveryCodeServerSide(RECOVERY_CODE);
   mocks.updateUserById.mockResolvedValue({ error: null });
+  mocks.rpc.mockImplementation((_name: string, params: {
+    readonly p_expected_hash: string;
+    readonly p_replacement_hash: string;
+  }) => {
+    if (params.p_expected_hash !== mocks.codeHash) {
+      return Promise.resolve({ data: false, error: null });
+    }
+    mocks.codeHash = params.p_replacement_hash;
+    return Promise.resolve({ data: true, error: null });
+  });
   installFakeDatabase();
 });
 
