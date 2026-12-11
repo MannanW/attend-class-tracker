@@ -32,6 +32,9 @@ function AttendancePage(): ReactElement {
 
   const statusesBySubject = new Map<string, Array<AttendanceStatus>>();
   for (const instance of instances) {
+    if (profile?.tracking_start_date !== null && profile?.tracking_start_date !== undefined && instance.date < profile.tracking_start_date) {
+      continue;
+    }
     const existing = statusesBySubject.get(instance.subject_id) ?? [];
     existing.push(instance.status);
     statusesBySubject.set(instance.subject_id, existing);

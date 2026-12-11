@@ -36,7 +36,7 @@ describe("parse-timetable schema validation", () => {
     };
     const result = normalizeParsedTimetable(input);
     expect(result.slots.length).toBe(2);
-    expect(result.subjects[0].code).toBe("CS101");
+    expect(result.subjects[0]?.code).toBe("CS101");
   });
 
   it("rejects end_time not after start_time", () => {
@@ -122,12 +122,12 @@ describe("parse-calendar-pdf schema validation", () => {
     };
     const result = normalizeParsedCalendar(input);
     expect(result.events.length).toBe(2);
-    expect(result.events[0].end_tbd).toBe(true);
-    expect(result.events[0].end_date).toBeNull();
+    expect(result.events[0]?.end_tbd).toBe(true);
+    expect(result.events[0]?.end_date).toBeNull();
   });
 
   it("rejects invalid event type", () => {
-    const input: z.input<typeof ParsedCalendarResultSchema> = {
+    const result = ParsedCalendarResultSchema.safeParse({
       events: [
         {
           type: "lecture",
@@ -140,8 +140,8 @@ describe("parse-calendar-pdf schema validation", () => {
           scope_target: null,
         },
       ],
-    };
-    expect(() => normalizeParsedCalendar(input)).toThrow();
+    });
+    expect(result.success).toBe(false);
   });
 
   it("round-trips through the calendar result schema", () => {
@@ -169,9 +169,9 @@ describe("parse-timetable merged multi-period & recurrence", () => {
       subjects: [{ code: "CS101", name: "Programming", type: "theory", teachers: ["Dr. Smith"] }],
     };
     const result = normalizeParsedTimetable(input);
-    expect(result.slots[0].merged_periods).toBe(1);
-    expect(result.slots[0].recurrence).toBe("every_week");
-    expect(result.slots[0].anchor_week_start).toBeNull();
+    expect(result.slots[0]?.merged_periods).toBe(1);
+    expect(result.slots[0]?.recurrence).toBe("every_week");
+    expect(result.slots[0]?.anchor_week_start).toBeNull();
   });
 
   it("preserves merged_periods >= 2 for a multi-period lab cell", () => {
@@ -216,7 +216,7 @@ describe("parse-calendar-pdf scope_target validation", () => {
       ],
     };
     const result = normalizeParsedCalendar(input);
-    expect(result.events[0].scope_target).toEqual({ date: "2026-11-01" });
+    expect(result.events[0]?.scope_target).toEqual({ date: "2026-11-01" });
   });
 
   it("requires single_slot scope_target to have subjects or a time range", () => {
@@ -253,7 +253,7 @@ describe("parse-calendar-pdf scope_target validation", () => {
       ],
     };
     const result = normalizeParsedCalendar(input);
-    expect(result.events[0].scope_target).toEqual({ date: "2026-10-01", subject_codes: ["CS101"] });
+    expect(result.events[0]?.scope_target).toEqual({ date: "2026-10-01", subject_codes: ["CS101"] });
   });
 
   it("accepts single_slot with a valid time range", () => {
@@ -272,9 +272,9 @@ describe("parse-calendar-pdf scope_target validation", () => {
       ],
     };
     const result = normalizeParsedCalendar(input);
-    expect(result.events[0].end_tbd).toBe(true);
-    expect(result.events[0].end_date).toBeNull();
-    expect(result.events[0].suppress_classes).toBe(true);
+    expect(result.events[0]?.end_tbd).toBe(true);
+    expect(result.events[0]?.end_date).toBeNull();
+    expect(result.events[0]?.suppress_classes).toBe(true);
   });
 
   it("keeps full_period scope_target null", () => {
@@ -293,7 +293,7 @@ describe("parse-calendar-pdf scope_target validation", () => {
       ],
     };
     const result = normalizeParsedCalendar(input);
-    expect(result.events[0].scope_target).toBeNull();
+    expect(result.events[0]?.scope_target).toBeNull();
   });
 });
 

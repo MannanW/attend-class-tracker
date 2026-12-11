@@ -1,18 +1,23 @@
 ﻿import { isInstanceSuppressedByCalendar, isDateSuppressed, getOpenEndedExamsDueForReview } from "@/lib/timetable";
 
+import type { CalendarEvent, CalendarEventScopeTarget } from "@/lib/domain";
+
 const SUBJECT_A = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const SUBJECT_B = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
 
 function makeEvent(overrides: {
   readonly type?: "holiday" | "break" | "exam" | "event";
   readonly scope?: "full_period" | "single_day" | "single_slot";
-  readonly start_date: string;
+  readonly start_date?: string;
   readonly end_date?: string | null;
   readonly end_tbd?: boolean;
   readonly suppress_classes?: boolean;
-  readonly scope_target?: unknown;
-}) {
+  readonly scope_target?: CalendarEventScopeTarget | null;
+}): CalendarEvent {
   return {
+    id: "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+    user_id: "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+    title: "Exam",
     type: "exam",
     scope: "full_period",
     start_date: "2026-09-01",
@@ -25,10 +30,10 @@ function makeEvent(overrides: {
 }
 
 function makeInstance(overrides: {
-  readonly date: string;
+  readonly date?: string;
   readonly start_time?: string;
   readonly end_time?: string;
-  readonly subject_id: string;
+  readonly subject_id?: string;
 }) {
   return {
     date: "2026-09-02",
@@ -62,16 +67,20 @@ describe("Calendar event suppression", () => {
     expect(isInstanceSuppressedByCalendar(events, makeInstance({ date: "2026-08-31", subject_id: SUBJECT_A }))).toBe(false);
   });
 
-  it("single_slot suppresses matching subjects on start_date", () => {
+  it("single_slot suppresses matching subject codes on start_date", () => {
     const events = [makeEvent({
       scope: "single_slot",
       start_date: "2026-09-03",
       suppress_classes: true,
-      scope_target: { subject_ids: [SUBJECT_A] },
+      scope_target: { subject_codes: ["CS101"] },
     })];
-    expect(isInstanceSuppressedByCalendar(events, makeInstance({ date: "2026-09-03", subject_id: SUBJECT_A }))).toBe(true);
-    expect(isInstanceSuppressedByCalendar(events, makeInstance({ date: "2026-09-03", subject_id: SUBJECT_B }))).toBe(false);
-    expect(isInstanceSuppressedByCalendar(events, makeInstance({ date: "2026-09-04", subject_id: SUBJECT_A }))).toBe(false);
+    const subjects = [
+      { id: SUBJECT_A, code: "CS101" },
+      { id: SUBJECT_B, code: "CS102" },
+    ];
+    expect(isInstanceSuppressedByCalendar(events, makeInstance({ date: "2026-09-03", subject_id: SUBJECT_A }), subjects)).toBe(true);
+    expect(isInstanceSuppressedByCalendar(events, makeInstance({ date: "2026-09-03", subject_id: SUBJECT_B }), subjects)).toBe(false);
+    expect(isInstanceSuppressedByCalendar(events, makeInstance({ date: "2026-09-04", subject_id: SUBJECT_A }), subjects)).toBe(false);
   });
 
   it("single_slot suppresses overlapping time ranges on start_date", () => {

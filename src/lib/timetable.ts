@@ -591,6 +591,7 @@ export function isInstanceSuppressedByCalendar(
       }
     }
 
+  }
   return false;
 }
 

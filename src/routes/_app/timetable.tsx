@@ -37,6 +37,8 @@ import {
 } from "@/components/ui/select";
 import { useAuth } from "@/lib/auth-context";
 import { getSupabaseBrowserClient } from "@/lib/supabase/client";
+import { validateImageFile, downscaleImageFile } from "@/lib/image-utils";
+import { setOcrDraft } from "@/lib/ocr-draft";
 import type {
   RecurrenceType,
   SubjectWithTeachers,
@@ -259,23 +261,17 @@ function TimetablePage(): ReactElement {
   const handleImportTimetable = async (file: File): Promise<void> => {
     setImporting(true);
     try {
+      validateImageFile(file);
       const client = getSupabaseBrowserClient();
-      if (client === null) {
-        throw new Error("Supabase is not configured.");
-      }
-      const arrayBuffer = await file.arrayBuffer();
-      const base64 = btoa(String.fromCodePoint(...new Uint8Array(arrayBuffer)));
-      const { data, error } = await client.functions.invoke("parse-timetable", {
+      if (client === null) { throw new Error("Supabase is not configured."); }
+      const base64 = await downscaleImageFile(file);
+      const response = await client.functions.invoke("parse-timetable", {
         body: { image_base64: base64 },
       });
-      if (error !== null) {
-        throw new Error(error.message ?? "Timetable parsing failed.");
-      }
-      const result = ParsedTimetableResultSchema.safeParse(data);
-      if (!result.success) {
-        throw new Error("Parsed timetable could not be validated.");
-      }
-      navigate({ to: "/timetable-import", state: { parsed: result.data } });
+      if (response.error !== null) { throw new Error(response.error.message); }
+      const parsed = ParsedTimetableResultSchema.parse(response.data);
+      setOcrDraft({ kind: "timetable", parsed, base64 });
+      await navigate({ to: "/timetable-import" });
     } catch (error) {
       const message = error instanceof Error ? error.message : "Import failed.";
       toast.error(message + " Use manual entry instead.");

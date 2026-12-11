@@ -23,6 +23,21 @@ export function validatePdfFile(file: File): void {
   }
 }
 
+export function fileToBase64(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.addEventListener("load", (): void => {
+      if (typeof reader.result !== "string") {
+        reject(new Error("Could not read file."));
+        return;
+      }
+      resolve(reader.result.split(",")[1] ?? "");
+    });
+    reader.addEventListener("error", (): void => reject(new Error("Could not read file.")));
+    reader.readAsDataURL(file);
+  });
+}
+
 export function downscaleImageFile(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
     const img = new Image();

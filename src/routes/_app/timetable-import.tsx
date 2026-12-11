@@ -1,38 +1,29 @@
 import type { ReactElement } from "react";
 import { useState } from "react";
-import { createFileRoute, useLocation, useNavigate } from "@tanstack/react-router";
+import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { toast } from "sonner";
-import { z } from "zod";
 
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useAuth } from "@/lib/auth-context";
-import { getRequiredBackend, useCreateSubjectMutation, useCreateTimetableRuleMutation } from "@/lib/use-attend-data";
-import type { ParsedTimetableResult } from "@/lib/domain";
+import type { ParsedTimetableResult, SubjectType } from "@/lib/domain";
 import { ParsedTimetableResultSchema } from "@/lib/domain";
-import { getMondayOfWeek } from "@/lib/kolkata-date";
+import { getMondayOfWeek, normalizeTimeString } from "@/lib/kolkata-date";
+import { clearOcrDraft, getOcrDraft, setOcrDraft } from "@/lib/ocr-draft";
+import { getSupabaseBrowserClient } from "@/lib/supabase/client";
+import { getRequiredBackend, useCreateSubjectMutation, useCreateTimetableRuleMutation } from "@/lib/use-attend-data";
 
-const WEEKDAY_OPTIONS: ReadonlyArray<{ readonly label: string; readonly value: number }> = [
-  { label: "Monday", value: 1 },
-  { label: "Tuesday", value: 2 },
-  { label: "Wednesday", value: 3 },
-  { label: "Thursday", value: 4 },
-  { label: "Friday", value: 5 },
-];
+export const Route = createFileRoute("/_app/timetable-import")({
+  component: TimetableImportPage,
+});
 
 type EditableSubject = {
   readonly code: string;
   readonly name: string;
-  readonly type: "theory" | "lab";
+  readonly type: SubjectType;
   readonly teachers: string;
   readonly counts_as: number;
 };
@@ -42,392 +33,219 @@ type EditableSlot = {
   readonly start_time: string;
   readonly end_time: string;
   readonly subject_code: string;
-  readonly subject_name: string;
   readonly location: string;
   readonly teachers: string;
   readonly recurrence: "every_week" | "alternate";
   readonly anchor_week_start: string | null;
 };
 
+function editableSubjects(result: ParsedTimetableResult): ReadonlyArray<EditableSubject> {
+  return result.subjects.map((subject) => ({
+    code: subject.code,
+    name: subject.name,
+    type: subject.type,
+    teachers: subject.teachers.join(", "),
+    counts_as: subject.counts_as,
+  }));
+}
 
+function editableSlots(result: ParsedTimetableResult): ReadonlyArray<EditableSlot> {
+  return result.slots.map((slot) => ({
+    day: slot.day,
+    start_time: slot.start_time.slice(0, 5),
+    end_time: slot.end_time.slice(0, 5),
+    subject_code: slot.subject_code,
+    location: slot.location,
+    teachers: slot.teachers.join(", "),
+    recurrence: slot.recurrence,
+    anchor_week_start: slot.anchor_week_start,
+  }));
+}
 
-const ImportStateSchema = z.object({ parsed: ParsedTimetableResultSchema });
-
-export const Route = createFileRoute("/_app/timetable-import")({
-  component: TimetableImportPage,
-});
+function teachers(value: string): ReadonlyArray<string> {
+  return value.split(",").map((name) => name.trim()).filter((name) => name.length > 0);
+}
 
 function TimetableImportPage(): ReactElement {
-  const { user, profile } = useAuth();
-  const location = useLocation();
   const navigate = useNavigate();
-  const [subjects, setSubjects] = useState<ReadonlyArray<EditableSubject>>([]);
-  const [slots, setSlots] = useState<ReadonlyArray<EditableSlot>>([]);
+  const { user, profile } = useAuth();
+  const [draft, setDraft] = useState(() => getOcrDraft("timetable"));
+  const [subjects, setSubjects] = useState<ReadonlyArray<EditableSubject>>(() => {
+    const current = getOcrDraft("timetable");
+    return current === null ? [] : editableSubjects(current.parsed);
+  });
+  const [slots, setSlots] = useState<ReadonlyArray<EditableSlot>>(() => {
+    const current = getOcrDraft("timetable");
+    return current === null ? [] : editableSlots(current.parsed);
+  });
   const [errors, setErrors] = useState<ReadonlyArray<string>>([]);
-  const [loading, setLoading] = useState<boolean>(false);
-
-  const ownerId = user?.id ?? "";
+  const [loading, setLoading] = useState(false);
+  const ownerId = user?.id;
   const semStart = profile?.sem_start ?? null;
   const semEnd = profile?.sem_end ?? null;
+  const createSubject = useCreateSubjectMutation(ownerId);
+  const createRule = useCreateTimetableRuleMutation({ userId: ownerId, semStart, semEnd });
 
-  const createSubjectMutation = useCreateSubjectMutation(ownerId.length > 0 ? ownerId : undefined);
-  const createRuleMutation = useCreateTimetableRuleMutation({
-    userId: ownerId.length > 0 ? ownerId : undefined,
-    semStart,
-    semEnd,
-  });
-
-  const stateResult = ImportStateSchema.safeParse(location.state);
-  if (stateResult.success) {
-    initializeFromParsed(stateResult.data);
-  } else {
-    toast.error("No import data to review.");
-    void void navigate({ to: "/timetable" });
-  }
-
-  function initializeFromParsed(result: ParsedTimetableResult): void {
-    setSubjects(
-      result.subjects.map((s) => ({
-        code: s.code,
-        name: s.name,
-        type: s.type,
-        teachers: s.teachers.join(", "),
-        counts_as: s.counts_as,
-      })),
-    );
-    setSlots(
-      result.slots.map((s) => ({
-        day: s.day,
-        start_time: s.start_time.slice(0, 5),
-        end_time: s.end_time.slice(0, 5),
-        subject_code: s.subject_code,
-        subject_name: s.subject_name,
-        location: s.location,
-        teachers: s.teachers.join(", "),
-        recurrence: s.recurrence,
-        anchor_week_start: s.anchor_week_start ?? null,
-      })),
-    );
-  }
-
-  const handleConfirm = async (): Promise<void> => {
-    setErrors([]);
+  const handleRetry = async (): Promise<void> => {
+    if (draft === null) { return; }
     setLoading(true);
+    setErrors([]);
     try {
-      if (ownerId.length === 0) {
-        throw new Error("Sign in required.");
-      }
-      if (semStart === null) {
-        throw new Error("Complete onboarding before importing a timetable.");
-      }
-
-      const subjectIdByCode = new Map<string, string>();
-      for (const subject of subjects) {
-        if (subject.code.trim().length === 0 || subject.name.trim().length === 0) {
-          throw new Error("Every subject needs a code and name.");
-        }
-      }
-
-      // Create subjects first, then build the code -> id lookup.
-      await Promise.all(
-        subjects.map(async (subject) => {
-          const created = await createSubjectMutation.mutateAsync({
-            code: subject.code.trim(),
-            name: subject.name.trim(),
-            type: subject.type,
-            teachers: subject.teachers.split(",").map((t) => t.trim()).filter((t) => t.length > 0),
-            is_mandatory: true,
-            counts_as: subject.counts_as,
-            color: "sky",
-          });
-          subjectIdByCode.set(created.code, created.id);
-        }),
-      );
-
-
-      // Reject same-day overlapping slots before writing anything to Postgres.
-      for (let i = 0; i < slots.length; i += 1) {
-        for (let j = i + 1; j < slots.length; j += 1) {
-          const first = slots[i];
-          const second = slots[j];
-          if (first.day === second.day && first.start_time < second.end_time && second.start_time < first.end_time) {
-            throw new Error("Slots " + first.subject_name + " and " + second.subject_name + " overlap on day " + first.day + ".");
-          }
-        }
-      }
-
-      const ruleIds: Array<string> = [];
-      // Then create timetable rules referencing the created subjects.
-      await Promise.all(
-        slots.map(async (slot) => {
-          const subjectId = subjectIdByCode.get(slot.subject_code.trim());
-          if (subjectId === undefined) {
-            throw new Error("Slot references unknown subject " + slot.subject_code + ".");
-          }
-          const recurrence = slot.recurrence ?? "every_week";
-          const anchorWeekStart =
-            slot.anchor_week_start ??
-            (recurrence === "alternate" ? getMondayOfWeek(semStart) : semStart);
-          const createdRule = await createRuleMutation.mutateAsync({
-            subject_id: subjectId,
-            day_of_week: slot.day,
-            start_time: slot.start_time,
-            end_time: slot.end_time,
-            location: slot.location,
-            teachers: slot.teachers.split(",").map((t) => t.trim()).filter((t) => t.length > 0),
-            recurrence,
-            anchor_week_start: anchorWeekStart,
-            valid_from: semStart,
-            valid_to: semEnd,
-          });
-          ruleIds.push(createdRule.id);
-        }),
-      );
-
-        const allSubjectIds = Array.from(subjectIdByCode.values());
-        await getRequiredBackend().writeAuditLog(
-          ownerId,
-          "timetable_import",
-          crypto.randomUUID(),
-          null,
-          {
-            counts: { subjects: allSubjectIds.length, rules: ruleIds.length },
-            warnings: [],
-            item_ids: { subject_ids: allSubjectIds, rule_ids: ruleIds },
-          },
-          "ocr",
-        );
-
-        toast.success("Timetable imported.");
-        void void navigate({ to: "/timetable" });
+      const client = getSupabaseBrowserClient();
+      if (client === null) { throw new Error("Supabase is not configured."); }
+      const response = await client.functions.invoke("parse-timetable", {
+        body: { image_base64: draft.base64 },
+      });
+      if (response.error !== null) { throw new Error(response.error.message); }
+      const parsed = ParsedTimetableResultSchema.parse(response.data);
+      const next = { kind: "timetable", parsed, base64: draft.base64 } as const;
+      setOcrDraft(next);
+      setDraft(next);
+      setSubjects(editableSubjects(parsed));
+      setSlots(editableSlots(parsed));
+      toast.success("Timetable parsed again");
     } catch (error) {
-      const message = error instanceof Error ? error.message : "Import failed.";
-      setErrors([message]);
-      toast.error(message);
+      setErrors([error instanceof Error ? error.message : "Retry failed."]);
     } finally {
       setLoading(false);
     }
   };
 
-  const handleRetry = (): void => {
-    void void navigate({ to: "/timetable" });
+  const handleConfirm = async (): Promise<void> => {
+    if (ownerId === undefined || semStart === null) {
+      setErrors(["Complete onboarding before importing."]);
+      return;
+    }
+    setLoading(true);
+    setErrors([]);
+    try {
+      const backend = getRequiredBackend();
+      const existingSubjects = await backend.listSubjectsWithTeachers(ownerId);
+      const subjectIds = new Map(existingSubjects.map((subject) => [subject.code.trim().toLowerCase(), subject.id]));
+      const subjectIdsCreated: Array<string> = [];
+      const seenCodes = new Set<string>();
+      for (const subject of subjects) {
+        const key = subject.code.trim().toLowerCase();
+        if (key.length === 0 || subject.name.trim().length === 0) { throw new Error("Every subject needs a code and name."); }
+        if (seenCodes.has(key)) { throw new Error("Duplicate subject code: " + subject.code); }
+        seenCodes.add(key);
+        if (!subjectIds.has(key)) {
+          const created = await createSubject.mutateAsync({
+            code: subject.code.trim(),
+            name: subject.name.trim(),
+            type: subject.type,
+            teachers: teachers(subject.teachers),
+            is_mandatory: true,
+            counts_as: subject.counts_as,
+            color: "sky",
+          });
+          subjectIds.set(key, created.id);
+          subjectIdsCreated.push(created.id);
+        }
+      }
+      const existingRules = await backend.listTimetableRules(ownerId);
+      const ruleKeys = new Set(existingRules.map((rule) => [
+        rule.subject_id,
+        rule.day_of_week,
+        normalizeTimeString(rule.start_time),
+        normalizeTimeString(rule.end_time),
+        rule.valid_from,
+        rule.recurrence,
+        rule.anchor_week_start,
+      ].join("|")));
+      const ruleIds: Array<string> = [];
+      for (const slot of slots) {
+        const subjectId = subjectIds.get(slot.subject_code.trim().toLowerCase());
+        if (subjectId === undefined) { throw new Error("Slot has an unknown subject: " + slot.subject_code); }
+        const startTime = normalizeTimeString(slot.start_time);
+        const endTime = normalizeTimeString(slot.end_time);
+        if (endTime <= startTime) { throw new Error("Every slot must end after it starts."); }
+        const anchor = slot.recurrence === "alternate"
+          ? getMondayOfWeek(slot.anchor_week_start ?? semStart)
+          : getMondayOfWeek(semStart);
+        const key = [subjectId, slot.day, startTime, endTime, semStart, slot.recurrence, anchor].join("|");
+        if (ruleKeys.has(key)) { continue; }
+        const created = await createRule.mutateAsync({
+          subject_id: subjectId,
+          day_of_week: slot.day,
+          start_time: startTime,
+          end_time: endTime,
+          location: slot.location.trim(),
+          teachers: teachers(slot.teachers),
+          recurrence: slot.recurrence,
+          anchor_week_start: anchor,
+          valid_from: semStart,
+          valid_to: semEnd,
+        });
+        ruleKeys.add(key);
+        ruleIds.push(created.id);
+      }
+      await backend.writeAuditLog(ownerId, "timetable_image_import", crypto.randomUUID(), null, {
+        counts: { subjects: subjectIdsCreated.length, rules: ruleIds.length },
+        item_ids: { subject_ids: subjectIdsCreated, rule_ids: ruleIds },
+      }, "ocr");
+      clearOcrDraft();
+      toast.success("Timetable imported");
+      await navigate({ to: "/timetable" });
+    } catch (error) {
+      setErrors([error instanceof Error ? error.message : "Import failed."]);
+    } finally {
+      setLoading(false);
+    }
   };
 
-  const handleManual = (): void => {
-    void void navigate({ to: "/timetable" });
-  };
+  if (draft === null) {
+    return (
+      <Card><CardContent className="space-y-3 p-5">
+        <p className="text-sm">No timetable import is available. Choose a screenshot again or use manual entry.</p>
+        <Button type="button" onClick={() => { void navigate({ to: "/timetable" }); }}>Back to timetable</Button>
+      </CardContent></Card>
+    );
+  }
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-4 pb-20">
       <div className="flex items-center justify-between">
-        <h1 className="text-lg font-semibold tracking-tight text-foreground">Review timetable import</h1>
-        <Button type="button" variant="outline" size="sm" onClick={handleManual}>
-          Manual entry
-        </Button>
+        <div><h1 className="text-lg font-semibold">Review timetable import</h1><p className="text-xs text-muted-foreground">Edit OCR results before saving.</p></div>
+        <Button type="button" variant="outline" size="sm" onClick={() => { void navigate({ to: "/timetable" }); }}>Manual entry</Button>
       </div>
-
-      {errors.length > 0 && (
-        <Card className="bg-destructive/10 border-destructive/20">
-          <CardContent className="p-3">
-            {errors.map((message) => (
-              <p key={message} className="text-sm text-destructive">{message}</p>
-            ))}
-          </CardContent>
-        </Card>
-      )}
-
+      {errors.map((message) => <p key={message} className="text-sm text-destructive">{message}</p>)}
       <Card>
-        <CardHeader>
-          <CardTitle>Subjects</CardTitle>
-        </CardHeader>
-        <CardContent className="space-y-3">
-          {subjects.length === 0 ? (
-            <p className="text-xs text-muted-foreground">No subjects parsed.</p>
-          ) : (
-            subjects.map((subject, index) => (
-              <div key={index} className="grid grid-cols-4 gap-3 items-end">
-                <div className="flex flex-col gap-1">
-                  <Label htmlFor={"subject-code-" + index}>Code</Label>
-                  <Input
-                    id={"subject-code-" + index}
-                    value={subject.code}
-                    onChange={(eventTarget) => {
-                      const next = [...subjects];
-                      next[index] = { ...next[index], code: eventTarget.currentTarget.value };
-                      setSubjects(next);
-                    }}
-                  />
-                </div>
-                <div className="flex flex-col gap-1">
-                  <Label htmlFor={"subject-name-" + index}>Name</Label>
-                  <Input
-                    id={"subject-name-" + index}
-                    value={subject.name}
-                    onChange={(eventTarget) => {
-                      const next = [...subjects];
-                      next[index] = { ...next[index], name: eventTarget.currentTarget.value };
-                      setSubjects(next);
-                    }}
-                  />
-                </div>
-                <div className="flex flex-col gap-1">
-                  <Label htmlFor={"subject-type-" + index}>Type</Label>
-                  <Select
-                    value={subject.type}
-                    onValueChange={(value) => {
-                      const next = [...subjects];
-                      next[index] = { ...next[index], type: value };
-                      setSubjects(next);
-                    }}
-                  >
-                    <SelectTrigger id={"subject-type-" + index}>
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="theory">Theory</SelectItem>
-                      <SelectItem value="lab">Lab</SelectItem>
-                    </SelectContent>
-                  </Select>
-                </div>
-                <div className="flex flex-col gap-1">
-                  <Label htmlFor={"subject-teachers-" + index}>Teachers (comma separated)</Label>
-                  <Input
-                    id={"subject-teachers-" + index}
-                    value={subject.teachers}
-                    onChange={(eventTarget) => {
-                      const next = [...subjects];
-                      next[index] = { ...next[index], teachers: eventTarget.currentTarget.value };
-                      setSubjects(next);
-                    }}
-                  />
-                </div>
-              </div>
-            ))
-          )}
+        <CardHeader><CardTitle>Subjects</CardTitle></CardHeader>
+        <CardContent className="space-y-4">
+          {subjects.map((subject, index) => (
+            <div key={index} className="grid grid-cols-2 gap-2 border-b border-border pb-4">
+              <div><Label>Code</Label><Input value={subject.code} onChange={(event) => { const next = [...subjects]; next[index] = { ...subject, code: event.target.value }; setSubjects(next); }} /></div>
+              <div><Label>Name</Label><Input value={subject.name} onChange={(event) => { const next = [...subjects]; next[index] = { ...subject, name: event.target.value }; setSubjects(next); }} /></div>
+              <div><Label>Type</Label><Select value={subject.type} onValueChange={(value) => { if (value !== "theory" && value !== "lab") { return; } const next = [...subjects]; next[index] = { ...subject, type: value }; setSubjects(next); }}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent><SelectItem value="theory">Theory</SelectItem><SelectItem value="lab">Lab</SelectItem></SelectContent></Select></div>
+              <div><Label>Weight</Label><Input type="number" min={1} value={subject.counts_as} onChange={(event) => { const next = [...subjects]; next[index] = { ...subject, counts_as: Number(event.target.value) }; setSubjects(next); }} /></div>
+              <div className="col-span-2"><Label>Teachers</Label><Input value={subject.teachers} onChange={(event) => { const next = [...subjects]; next[index] = { ...subject, teachers: event.target.value }; setSubjects(next); }} /></div>
+            </div>
+          ))}
         </CardContent>
       </Card>
-
       <Card>
-        <CardHeader>
-          <CardTitle>Class slots</CardTitle>
-        </CardHeader>
-        <CardContent className="space-y-3">
-          {slots.length === 0 ? (
-            <p className="text-xs text-muted-foreground">No slots parsed.</p>
-          ) : (
-            slots.map((slot, index) => (
-              <div key={slot.subject_code + "-" + index} className="grid grid-cols-7 gap-2 items-end">
-                <div className="flex flex-col gap-1">
-                  <Label>Day</Label>
-                  <Select
-                    value={slot.day}
-                    onValueChange={(value) => {
-                      const next = [...slots];
-                      next[index] = { ...next[index], day: Number(value) };
-                      setSlots(next);
-                    }}
-                  >
-                    <SelectTrigger>
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {WEEKDAY_OPTIONS.map((o) => (
-                        <SelectItem key={o.value} value={o.value}>
-                          {o.label}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </div>
-                <div className="flex flex-col gap-1">
-                  <Label>Start</Label>
-                  <Input
-                    type="time"
-                    value={slot.start_time}
-                    onChange={(eventTarget) => {
-                      const next = [...slots];
-                      next[index] = { ...next[index], start_time: eventTarget.currentTarget.value };
-                      setSlots(next);
-                    }}
-                  />
-                </div>
-                <div className="flex flex-col gap-1">
-                  <Label>End</Label>
-                  <Input
-                    type="time"
-                    value={slot.end_time}
-                    onChange={(eventTarget) => {
-                      const next = [...slots];
-                      next[index] = { ...next[index], end_time: eventTarget.currentTarget.value };
-                      setSlots(next);
-                    }}
-                  />
-                </div>
-                <div className="flex flex-col gap-1">
-                  <Label>Subject</Label>
-                  <Select
-                    value={slot.subject_code}
-                    onValueChange={(value) => {
-                      const next = [...slots];
-                      const subject = subjects.find((s) => s.code === value);
-                      next[index] = {
-                        ...next[index],
-                        subject_code: value,
-                        subject_name: subject === undefined ? "" : subject.name,
-                      };
-                      setSlots(next);
-                    }}
-                  >
-                    <SelectTrigger>
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {subjects.map((s) => (
-                        <SelectItem key={s.code} value={s.code}>
-                          {s.code} - {s.name}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </div>
-                <div className="flex flex-col gap-1">
-                  <Label>Location</Label>
-                  <Input
-                    value={slot.location}
-                    onChange={(eventTarget) => {
-                      const next = [...slots];
-                      next[index] = { ...next[index], location: eventTarget.currentTarget.value };
-                      setSlots(next);
-                    }}
-                  />
-                </div>
-                <div className="flex flex-col gap-1">
-                  <Label>Teachers (comma separated)</Label>
-                  <Input
-                    value={slot.teachers}
-                    onChange={(eventTarget) => {
-                      const next = [...slots];
-                      next[index] = { ...next[index], teachers: eventTarget.currentTarget.value };
-                      setSlots(next);
-                    }}
-                  />
-                </div>
-              </div>
-            ))
-          )}
+        <CardHeader><CardTitle>Class slots</CardTitle></CardHeader>
+        <CardContent className="space-y-4">
+          {slots.map((slot, index) => (
+            <div key={index} className="grid grid-cols-2 gap-2 border-b border-border pb-4">
+              <div><Label>Day (1-5)</Label><Input type="number" min={1} max={5} value={slot.day} onChange={(event) => { const next = [...slots]; next[index] = { ...slot, day: Number(event.target.value) }; setSlots(next); }} /></div>
+              <div><Label>Subject</Label><Select value={slot.subject_code} onValueChange={(value) => { const next = [...slots]; next[index] = { ...slot, subject_code: value }; setSlots(next); }}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent>{subjects.map((subject) => <SelectItem key={subject.code} value={subject.code}>{subject.code}</SelectItem>)}</SelectContent></Select></div>
+              <div><Label>Start</Label><Input type="time" value={slot.start_time} onChange={(event) => { const next = [...slots]; next[index] = { ...slot, start_time: event.target.value }; setSlots(next); }} /></div>
+              <div><Label>End</Label><Input type="time" value={slot.end_time} onChange={(event) => { const next = [...slots]; next[index] = { ...slot, end_time: event.target.value }; setSlots(next); }} /></div>
+              <div><Label>Location</Label><Input value={slot.location} onChange={(event) => { const next = [...slots]; next[index] = { ...slot, location: event.target.value }; setSlots(next); }} /></div>
+              <div><Label>Teachers</Label><Input value={slot.teachers} onChange={(event) => { const next = [...slots]; next[index] = { ...slot, teachers: event.target.value }; setSlots(next); }} /></div>
+              <div><Label>Recurrence</Label><Select value={slot.recurrence} onValueChange={(value) => { if (value !== "every_week" && value !== "alternate") { return; } const next = [...slots]; next[index] = { ...slot, recurrence: value }; setSlots(next); }}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent><SelectItem value="every_week">Every week</SelectItem><SelectItem value="alternate">Alternate</SelectItem></SelectContent></Select></div>
+              {slot.recurrence === "alternate" ? <div><Label>Anchor week</Label><Input type="date" value={slot.anchor_week_start ?? getMondayOfWeek(semStart ?? "")} onChange={(event) => { const next = [...slots]; next[index] = { ...slot, anchor_week_start: event.target.value }; setSlots(next); }} /></div> : null}
+            </div>
+          ))}
         </CardContent>
       </Card>
-
-      <div className="flex items-center justify-between">
-        <Button type="button" variant="outline" size="sm" onClick={() => { handleRetry(); }} disabled={loading}>
-          Retry
-        </Button>
-        <Button type="button" disabled={loading} onClick={() => { void handleConfirm(); }}>
-          {loading ? "Importing..." : "Confirm import"}
-        </Button>
+      <div className="flex justify-between">
+        <Button type="button" variant="outline" disabled={loading} onClick={() => { void handleRetry(); }}>Retry</Button>
+        <Button type="button" disabled={loading || subjects.length === 0 || slots.length === 0} onClick={() => { void handleConfirm(); }}>{loading ? "Working..." : "Confirm import"}</Button>
       </div>
     </div>
   );
 }
-
 

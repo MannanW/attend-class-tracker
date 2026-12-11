@@ -7,6 +7,7 @@ import { z } from "zod";
 
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import {
@@ -27,6 +28,13 @@ export const Route = createFileRoute("/onboarding")({
 });
 
 const SEMESTERS: ReadonlyArray<number> = [1, 2, 3, 4, 5, 6, 7, 8];
+
+type BaselineSubject = {
+  readonly code: string;
+  readonly name: string;
+  readonly held: string;
+  readonly attended: string;
+};
 
 const SessionMetadataSchema = z.object({
   username: z.string().optional(),
@@ -55,6 +63,9 @@ function OnboardingPage(): ReactElement {
   const [section, setSection] = useState<string>("");
   const [semStart, setSemStart] = useState<string>(() => getTodayKolkataDate());
   const [semEnd, setSemEnd] = useState<string>("");
+  const [joiningMidsemester, setJoiningMidsemester] = useState<boolean>(false);
+  const [trackingStartDate, setTrackingStartDate] = useState<string>(() => getTodayKolkataDate());
+  const [baselineSubjects, setBaselineSubjects] = useState<ReadonlyArray<BaselineSubject>>([]);
   const [saving, setSaving] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
@@ -103,6 +114,29 @@ function OnboardingPage(): ReactElement {
       return;
     }
 
+    if (joiningMidsemester && (trackingStartDate < semStart || (semEnd.length > 0 && trackingStartDate > semEnd))) {
+      setErrorMsg("Tracking start date must be within the semester.");
+      return;
+    }
+    const baselines = baselineSubjects.map((subject) => ({
+      code: subject.code.trim(),
+      name: subject.name.trim(),
+      held: Number(subject.held),
+      attended: Number(subject.attended),
+    }));
+    if (joiningMidsemester) {
+      for (const subject of baselines) {
+        if (subject.code.length === 0 || subject.name.length === 0) {
+          setErrorMsg("Every baseline subject needs a code and name.");
+          return;
+        }
+        if (!Number.isInteger(subject.held) || !Number.isInteger(subject.attended) || subject.held < 0 || subject.attended < 0 || subject.attended > subject.held) {
+          setErrorMsg("Baseline attended must be between 0 and baseline held for every subject.");
+          return;
+        }
+      }
+    }
+
     setSaving(true);
     try {
       const backend = createSupabaseAttendBackend(client);
@@ -119,7 +153,23 @@ function OnboardingPage(): ReactElement {
         section: section.trim(),
         sem_start: semStart,
         sem_end: semEnd.length > 0 ? semEnd : null,
+        tracking_start_date: joiningMidsemester ? trackingStartDate : semStart,
       });
+      if (joiningMidsemester) {
+        for (const subject of baselines) {
+          await backend.createSubject(user.id, {
+            code: subject.code,
+            name: subject.name,
+            type: "theory",
+            is_mandatory: true,
+            counts_as: 1,
+            color: "sky",
+            teachers: [],
+            baseline_held: subject.held,
+            baseline_attended: subject.attended,
+          });
+        }
+      }
       setProfileState(savedProfile);
       toast.success("Semester setup complete");
       await navigate({ to: "/", replace: true });
@@ -244,6 +294,31 @@ function OnboardingPage(): ReactElement {
                 </div>
               </div>
 
+              <div className="space-y-3 rounded-lg border border-border p-3">
+                <Label className="flex items-center gap-2 text-sm">
+                  <Checkbox checked={joiningMidsemester} onCheckedChange={(checked) => { setJoiningMidsemester(checked === true); }} />
+                  Joining mid-semester?
+                </Label>
+                {joiningMidsemester ? (
+                  <div className="space-y-3">
+                    <div className="space-y-1.5">
+                      <Label htmlFor="tracking-start">Track attendance from</Label>
+                      <Input id="tracking-start" type="date" value={trackingStartDate} onChange={(event) => { setTrackingStartDate(event.target.value); }} />
+                    </div>
+                    {baselineSubjects.map((subject, index) => (
+                      <div key={index} className="grid grid-cols-2 gap-2 border-t border-border pt-3">
+                        <Input aria-label="Subject code" placeholder="Code" value={subject.code} onChange={(event) => { const next = [...baselineSubjects]; next[index] = { ...subject, code: event.target.value }; setBaselineSubjects(next); }} />
+                        <Input aria-label="Subject name" placeholder="Name" value={subject.name} onChange={(event) => { const next = [...baselineSubjects]; next[index] = { ...subject, name: event.target.value }; setBaselineSubjects(next); }} />
+                        <Input aria-label="Baseline held" type="number" min={0} placeholder="Held" value={subject.held} onChange={(event) => { const next = [...baselineSubjects]; next[index] = { ...subject, held: event.target.value }; setBaselineSubjects(next); }} />
+                        <Input aria-label="Baseline attended" type="number" min={0} placeholder="Attended" value={subject.attended} onChange={(event) => { const next = [...baselineSubjects]; next[index] = { ...subject, attended: event.target.value }; setBaselineSubjects(next); }} />
+                        <Button type="button" variant="ghost" size="sm" className="col-span-2" onClick={() => { setBaselineSubjects(baselineSubjects.filter((_, itemIndex) => itemIndex !== index)); }}>Remove subject</Button>
+                      </div>
+                    ))}
+                    <Button type="button" variant="outline" size="sm" onClick={() => { setBaselineSubjects([...baselineSubjects, { code: "", name: "", held: "0", attended: "0" }]); }}>Add baseline subject</Button>
+                  </div>
+                ) : null}
+              </div>
+
               {errorMsg === null ? null : (
                 <p className="text-xs font-medium text-danger">{errorMsg}</p>
               )}
@@ -253,22 +328,6 @@ function OnboardingPage(): ReactElement {
                 <span>Start tracking</span>
               </Button>
             </form>
-            <div className="space-y-2">
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={() => {
-                  void navigate({ to: "/timetable" });
-                }}
-                className="w-full"
-              >
-                Import timetable from screenshot
-              </Button>
-              <p className="text-xs text-muted-foreground">
-                Opens Timetable, where you can upload a screenshot and review parsed rules before saving.
-              </p>
-            </div>
           </CardContent>
         </Card>
       </div>

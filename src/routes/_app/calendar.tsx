@@ -17,7 +17,8 @@ import {
 } from "@/components/ui/select";
 import { useAuth } from "@/lib/auth-context";
 import { getSupabaseBrowserClient } from "@/lib/supabase/client";
-import { validatePdfFile } from "@/lib/image-utils";
+import { fileToBase64, validatePdfFile } from "@/lib/image-utils";
+import { setOcrDraft } from "@/lib/ocr-draft";
 import type {
   AttendanceStatus,
   AuditLogData,
@@ -55,6 +56,7 @@ export const Route = createFileRoute("/_app/calendar")({
 });
 
 const WEEKDAY_LABELS: ReadonlyArray<string> = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+const ATTENDANCE_ACTIONS: ReadonlyArray<Exclude<AttendanceStatus, "pending">> = ["present", "absent", "proxy", "cancelled"];
 const MONTH_NAMES: ReadonlyArray<string> = [
   "January",
   "February",
@@ -267,22 +269,15 @@ function CalendarPage(): ReactElement {
     try {
       validatePdfFile(file);
       const client = getSupabaseBrowserClient();
-      if (client === null) {
-        throw new Error("Supabase is not configured.");
-      }
-      const arrayBuffer = await file.arrayBuffer();
-      const base64 = btoa(String.fromCodePoint(...new Uint8Array(arrayBuffer)));
-      const { data, error } = await client.functions.invoke("parse-calendar-pdf", {
+      if (client === null) { throw new Error("Supabase is not configured."); }
+      const base64 = await fileToBase64(file);
+      const response = await client.functions.invoke("parse-calendar-pdf", {
         body: { pdf_base64: base64 },
       });
-      if (error !== null) {
-        throw new Error(error.message ?? "Calendar parsing failed.");
-      }
-      const result = ParsedCalendarResultSchema.safeParse(data);
-      if (!result.success) {
-        throw new Error("Parsed calendar could not be validated.");
-      }
-      navigate({ to: "/calendar-import", state: { parsed: result.data } });
+      if (response.error !== null) { throw new Error(response.error.message); }
+      const parsed = ParsedCalendarResultSchema.parse(response.data);
+      setOcrDraft({ kind: "calendar", parsed, base64 });
+      await navigate({ to: "/calendar-import" });
     } catch (error) {
       const message = error instanceof Error ? error.message : "Import failed.";
       toast.error(message + " Use manual entry instead.");
@@ -331,7 +326,7 @@ function CalendarPage(): ReactElement {
         <Card className="bg-warning/10 border-warning/20">
           <CardContent className="p-3 space-y-2">
             <p className="text-sm font-medium text-warning-foreground">
-              Has an open exam period ended?
+              Has the exam period ended?
             </p>
             {dueExams.map((exam) => {
               const daysActive = daysBetween(exam.start_date, today);
@@ -492,7 +487,7 @@ function CalendarPage(): ReactElement {
                       </span>
                       {instance.status === "pending" && (
                         <div className="flex gap-1">
-                          {["present", "absent", "proxy", "cancelled"].map((status: Exclude<AttendanceStatus, "pending">) => (
+                          {ATTENDANCE_ACTIONS.map((status) => (
                             <Button
                               key={status}
                               type="button"

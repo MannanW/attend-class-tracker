@@ -80,6 +80,8 @@ function SubjectsPage(): ReactElement {
   const [type, setType] = useState<SubjectType>("theory");
   const [isMandatory, setIsMandatory] = useState<boolean>(true);
   const [countsAs, setCountsAs] = useState<string>("1");
+  const [baselineHeld, setBaselineHeld] = useState<string>("0");
+  const [baselineAttended, setBaselineAttended] = useState<string>("0");
   const [color, setColor] = useState<SubjectColor>("sky");
   const [teachersInput, setTeachersInput] = useState<string>("");
   const [formError, setFormError] = useState<string | null>(null);
@@ -91,6 +93,8 @@ function SubjectsPage(): ReactElement {
     setType("theory");
     setIsMandatory(true);
     setCountsAs("1");
+    setBaselineHeld("0");
+    setBaselineAttended("0");
     setColor("sky");
     setTeachersInput("");
     setFormError(null);
@@ -104,6 +108,8 @@ function SubjectsPage(): ReactElement {
     setType(subject.type);
     setIsMandatory(subject.is_mandatory);
     setCountsAs(String(subject.counts_as));
+    setBaselineHeld(String(subject.baseline_held));
+    setBaselineAttended(String(subject.baseline_attended));
     const matchedColor = getSubjectColorToken(subject.color).id;
     setColor(matchedColor);
     setTeachersInput(subject.teachers.map((teacher) => teacher.name).join(", "));
@@ -129,12 +135,21 @@ function SubjectsPage(): ReactElement {
       return;
     }
 
+    const held = Number(baselineHeld);
+    const attended = Number(baselineAttended);
+    if (!Number.isInteger(held) || !Number.isInteger(attended) || held < 0 || attended < 0 || attended > held) {
+      setFormError("Baseline attended must be an integer between 0 and baseline held.");
+      return;
+    }
+
     const payload = {
       code: code.trim(),
       name: name.trim(),
       type,
       is_mandatory: isMandatory,
       counts_as: parsedWeight,
+      baseline_held: held,
+      baseline_attended: attended,
       color,
       teachers: parseTeachersInput(teachersInput),
     };
@@ -345,6 +360,17 @@ function SubjectsPage(): ReactElement {
                     setCountsAs(event.target.value);
                   }}
                 />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div className="space-y-1.5">
+                <Label htmlFor="subject-baseline-held">Baseline held</Label>
+                <Input id="subject-baseline-held" type="number" min={0} value={baselineHeld} onChange={(event) => { setBaselineHeld(event.target.value); }} />
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="subject-baseline-attended">Baseline attended</Label>
+                <Input id="subject-baseline-attended" type="number" min={0} value={baselineAttended} onChange={(event) => { setBaselineAttended(event.target.value); }} />
               </div>
             </div>
 

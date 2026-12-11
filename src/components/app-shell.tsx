@@ -90,7 +90,7 @@ export function AppShell({ children }: { readonly children: ReactNode }): ReactE
         aria-label="Mobile navigation"
         className="fixed inset-x-0 bottom-0 z-30 border-t border-border/80 bg-card/95 backdrop-blur-md sm:hidden"
       >
-        <div className="mx-auto grid max-w-md grid-cols-4">
+        <div className="mx-auto grid max-w-md grid-cols-5">
           {NAV_ITEMS.map((item) => {
             const Icon = item.icon;
             const active = pathname === item.to;

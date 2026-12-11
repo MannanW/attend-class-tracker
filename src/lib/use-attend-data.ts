@@ -1,5 +1,6 @@
 ﻿import type { UseMutationResult, UseQueryResult } from "@tanstack/react-query";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import type { QueryClient } from "@tanstack/react-query";
 import { useEffect, useRef } from "react";
 
 import type { AttendBackend } from "./attend-repository";
@@ -19,6 +20,9 @@ import type {
   TimetableRuleMutationInput,
   CalendarEvent,
   CalendarEventMutationInput,
+  Exception,
+  ExceptionMutationInput,
+  AuditLogEntry,
 } from "./domain";
 import { getKolkataNowParts } from "./kolkata-date";
 import { getSupabaseBrowserClient } from "./supabase/client";
@@ -29,6 +33,28 @@ export function getRequiredBackend(): AttendBackend {
     throw new Error("Supabase environment variables are not configured.");
   }
   return createSupabaseAttendBackend(client);
+}
+
+type WindowMutationSchedule = {
+  readonly userId: string | undefined;
+  readonly semStart: string | null;
+  readonly semEnd: string | null;
+};
+
+async function syncAfterMutation(
+  queryClient: QueryClient,
+  schedule: WindowMutationSchedule | undefined,
+): Promise<void> {
+  if (schedule?.userId === undefined || schedule.semStart === null) { return; }
+  const nowParts = getKolkataNowParts();
+  await syncWindowInstances(getRequiredBackend(), {
+    userId: schedule.userId,
+    semStart: schedule.semStart,
+    semEnd: schedule.semEnd,
+    todayKolkata: nowParts.date,
+    nowParts,
+  });
+  await queryClient.invalidateQueries({ queryKey: ["class_instances", schedule.userId] });
 }
 
 export function useSubjectsQuery(
@@ -89,7 +115,8 @@ export function useWindowSyncOnOpen(params: {
     if (!params.enabled || params.userId === undefined || params.semStart === null) {
       return;
     }
-    const todayKolkata = getKolkataNowParts().date;
+    const nowParts = getKolkataNowParts();
+    const todayKolkata = nowParts.date;
     const key = `${params.userId}:${todayKolkata}:${params.semStart}:${params.semEnd ?? "none"}`;
     if (syncedKeyRef.current === key) {
       return;
@@ -107,6 +134,7 @@ export function useWindowSyncOnOpen(params: {
         semStart,
         semEnd,
         todayKolkata,
+        nowParts,
       });
       await queryClient.invalidateQueries({ queryKey: ["class_instances", userId] });
     };
@@ -300,6 +328,7 @@ export function useCalendarEventsQuery(
 
 export function useCreateCalendarEventMutation(
   userId: string | undefined,
+  schedule?: WindowMutationSchedule,
 ): UseMutationResult<CalendarEvent, Error, CalendarEventMutationInput> {
   const queryClient = useQueryClient();
   return useMutation({
@@ -311,12 +340,14 @@ export function useCreateCalendarEventMutation(
     },
     onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: ["calendar_events", userId] });
+      await syncAfterMutation(queryClient, schedule);
     },
   });
 }
 
 export function useUpdateCalendarEventMutation(
   userId: string | undefined,
+  schedule?: WindowMutationSchedule,
 ): UseMutationResult<CalendarEvent, Error, { readonly eventId: string; readonly input: CalendarEventMutationInput }> {
   const queryClient = useQueryClient();
   return useMutation({
@@ -328,12 +359,14 @@ export function useUpdateCalendarEventMutation(
     },
     onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: ["calendar_events", userId] });
+      await syncAfterMutation(queryClient, schedule);
     },
   });
 }
 
 export function useDeleteCalendarEventMutation(
   userId: string | undefined,
+  schedule?: WindowMutationSchedule,
 ): UseMutationResult<void, Error, string> {
   const queryClient = useQueryClient();
   return useMutation({
@@ -345,7 +378,85 @@ export function useDeleteCalendarEventMutation(
     },
     onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: ["calendar_events", userId] });
+      await syncAfterMutation(queryClient, schedule);
     },
   });
 }
 
+
+export function useExceptionsQuery(
+  userId: string | undefined,
+): UseQueryResult<ReadonlyArray<Exception>> {
+  return useQuery({
+    queryKey: ["exceptions", userId],
+    enabled: userId !== undefined,
+    queryFn: async () => {
+      if (userId === undefined) { return []; }
+      return getRequiredBackend().listExceptions(userId);
+    },
+  });
+}
+
+export function useCreateExceptionMutation(
+  userId: string | undefined,
+  schedule?: WindowMutationSchedule,
+): UseMutationResult<Exception, Error, ExceptionMutationInput> {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (input) => {
+      if (userId === undefined) { return Promise.reject(new Error("Sign in required.")); }
+      return getRequiredBackend().createException(userId, input);
+    },
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: ["exceptions", userId] });
+      await syncAfterMutation(queryClient, schedule);
+    },
+  });
+}
+
+export function useUpdateExceptionMutation(
+  userId: string | undefined,
+  schedule?: WindowMutationSchedule,
+): UseMutationResult<Exception, Error, { readonly exceptionId: string; readonly input: ExceptionMutationInput }> {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ exceptionId, input }) => {
+      if (userId === undefined) { return Promise.reject(new Error("Sign in required.")); }
+      return getRequiredBackend().updateException(userId, exceptionId, input);
+    },
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: ["exceptions", userId] });
+      await syncAfterMutation(queryClient, schedule);
+    },
+  });
+}
+
+export function useDeleteExceptionMutation(
+  userId: string | undefined,
+  schedule?: WindowMutationSchedule,
+): UseMutationResult<void, Error, string> {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async (exceptionId) => {
+      if (userId === undefined) { throw new Error("Sign in required."); }
+      await getRequiredBackend().deleteException(userId, exceptionId);
+    },
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: ["exceptions", userId] });
+      await syncAfterMutation(queryClient, schedule);
+    },
+  });
+}
+
+export function useAuditLogQuery(
+  userId: string | undefined,
+): UseQueryResult<ReadonlyArray<AuditLogEntry>> {
+  return useQuery({
+    queryKey: ["audit_log", userId],
+    enabled: userId !== undefined,
+    queryFn: async () => {
+      if (userId === undefined) { return []; }
+      return getRequiredBackend().listAuditLog(userId);
+    },
+  });
+}

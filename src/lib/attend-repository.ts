@@ -1,7 +1,5 @@
 ﻿import type { SupabaseClient } from "@supabase/supabase-js";
 
-
-
 import { z } from "zod";
 
 
@@ -85,6 +83,14 @@ import {
 
 
   AuditLogEntrySchema,
+  CalendarEventTypeSchema,
+  CalendarEventScopeSchema,
+  CalendarEventScopeTargetSchema,
+  ExceptionActionSchema,
+  ExceptionSourceSchema,
+  ExceptionPayloadSchema,
+  SubjectTypeSchema,
+  SubjectColorSchema,
 
 
 
@@ -125,6 +131,7 @@ import type { KolkataNowParts } from "./kolkata-date";
 
 
 import { normalizeTimeString } from "./kolkata-date";
+import { calculateSubjectAttendance } from "./attendance-math";
 
 
 
@@ -146,6 +153,8 @@ import {
 
   validateRuleScheduleInput,
   isInstanceSuppressedByCalendar,
+  applyExceptionsToPlanned,
+  getTwoWeekWindowBounds,
 
 
 
@@ -453,6 +462,14 @@ const AuditLogEntryArraySchema = z.array(AuditLogEntrySchema);
 
 
 
+function validateSubjectBaselines(input: SubjectMutationInput): void {
+  const held = input.baseline_held ?? 0;
+  const attended = input.baseline_attended ?? 0;
+  if (!Number.isInteger(held) || !Number.isInteger(attended) || held < 0 || attended < 0 || attended > held) {
+    throw new Error("Baseline attended must be an integer between 0 and baseline held.");
+  }
+}
+
 function dedupeTeacherNames(names: ReadonlyArray<string>): Array<string> {
 
 
@@ -737,7 +754,7 @@ export function createSupabaseAttendBackend(client: SupabaseClient): AttendBacke
 
 
 
-          tracking_start_date: input.sem_start,
+          tracking_start_date: input.tracking_start_date ?? input.sem_start,
 
 
 
@@ -917,6 +934,7 @@ export function createSupabaseAttendBackend(client: SupabaseClient): AttendBacke
 
 
 
+      validateSubjectBaselines(input);
       const { data, error } = await client
 
 
@@ -1081,7 +1099,9 @@ export function createSupabaseAttendBackend(client: SupabaseClient): AttendBacke
 
 
 
-      return { ...subject, teachers: insertedTeachers };
+      const created = { ...subject, teachers: insertedTeachers };
+      await this.writeAuditLog(userId, "subjects", subject.id, null, subjectAuditData(created), "manual");
+      return created;
 
 
 
@@ -1113,6 +1133,9 @@ export function createSupabaseAttendBackend(client: SupabaseClient): AttendBacke
 
 
 
+      validateSubjectBaselines(input);
+      const oldSubject = (await this.listSubjectsWithTeachers(userId)).find((subject) => subject.id === subjectId);
+      if (oldSubject === undefined) { throw new Error("Subject not found."); }
       const { data, error } = await client
 
 
@@ -1313,7 +1336,9 @@ export function createSupabaseAttendBackend(client: SupabaseClient): AttendBacke
 
 
 
-      return { ...subject, teachers: updatedTeachers };
+      const updated = { ...subject, teachers: updatedTeachers };
+      await this.writeAuditLog(userId, "subjects", subject.id, subjectAuditData(oldSubject), subjectAuditData(updated), "manual");
+      return updated;
 
 
 
@@ -2826,6 +2851,7 @@ export function syncWindowInstances(
 
 
     readonly todayKolkata: string;
+    readonly nowParts?: KolkataNowParts;
 
 
 
@@ -2866,64 +2892,64 @@ export function syncWindowInstances(
 
 
   const runSync = async (): Promise<ReadonlyArray<NewClassInstance>> => {
-
-
-
-    const rules =
-
-
-
-      params.rulesOverride ?? (await backend.listTimetableRules(params.userId));
-
-
-
+    const rules = params.rulesOverride ?? (await backend.listTimetableRules(params.userId));
     const planned = planWindowInstances({
-
-
-
       userId: params.userId,
-
-
-
       rules,
-
-
-
       semStart: params.semStart,
-
-
-
       semEnd: params.semEnd,
-
-
-
       todayKolkata: params.todayKolkata,
-
-
-
     });
-
-
-
-    const calendarEvents = await backend.listCalendarEvents(params.userId);
-    const upsertable = planned.filter(
-      (instance) => !isInstanceSuppressedByCalendar(calendarEvents, instance),
+    const [calendarEvents, exceptions, subjects, existingInstances] = await Promise.all([
+      backend.listCalendarEvents(params.userId),
+      backend.listExceptions(params.userId),
+      backend.listSubjectsWithTeachers(params.userId),
+      backend.listClassInstances(params.userId),
+    ]);
+    const activeExceptions = exceptions.filter((exception) => {
+      if (exception.action === "extra") { return true; }
+      return !existingInstances.some((instance) =>
+        instance.date === exception.date &&
+        instance.rule_id === exception.rule_id &&
+        instance.status !== "pending"
+      );
+    });
+    const resolved = applyExceptionsToPlanned(planned, activeExceptions, rules);
+    const upsertable = resolved.filter(
+      (instance) => !isInstanceSuppressedByCalendar(calendarEvents, instance, subjects),
     );
+    const nowParts = params.nowParts ?? { date: params.todayKolkata, time: "23:59:59" };
+    const bounds = getTwoWeekWindowBounds(params.todayKolkata, params.semStart, params.semEnd);
+    const instanceKey = (instance: { readonly rule_id: string | null; readonly date: string }): string =>
+      (instance.rule_id ?? "none") + ":" + instance.date;
+    const desiredKeys = new Set(upsertable.map(instanceKey));
+    const exceptionKeys = new Set(activeExceptions.map(instanceKey));
+    const pastPendingUpdates: Array<Promise<ClassInstance>> = [];
+    for (const exception of activeExceptions) {
+      if (exception.action !== "cancel" && exception.action !== "move") { continue; }
+      const original = existingInstances.find((instance) =>
+        instance.date === exception.date &&
+        instance.rule_id === exception.rule_id &&
+        instance.status === "pending" &&
+        !isFuturePendingInstance(instance, nowParts)
+      );
+      if (original !== undefined) {
+        pastPendingUpdates.push(backend.updateInstanceStatus(params.userId, original.id, "cancelled"));
+      }
+    }
+    await Promise.all(pastPendingUpdates);
+    const stalePendingIds = existingInstances
+      .filter((instance) => {
+        if (!isFuturePendingInstance(instance, nowParts)) { return false; }
+        if (bounds !== null && (instance.date < bounds.windowStart || instance.date > bounds.windowEnd)) { return false; }
+        const key = instanceKey(instance);
+        return !desiredKeys.has(key) || exceptionKeys.has(key);
+      })
+      .map((instance) => instance.id);
+    await backend.deleteInstancesByIds(params.userId, stalePendingIds);
     await backend.upsertInstancesIgnoreDuplicates(upsertable);
-
-
-
-    return planned;
-
-
-
+    return upsertable;
   };
-
-
-
-
-
-
 
   const promise = runSync().finally(() => {
 
@@ -3086,6 +3112,7 @@ export async function createTimetableRuleAndSync(
 
 
     todayKolkata: params.nowParts.date,
+    nowParts: params.nowParts,
 
 
 
@@ -3254,6 +3281,7 @@ export async function updateTimetableRuleAndSync(
 
 
     todayKolkata: params.nowParts.date,
+    nowParts: params.nowParts,
 
 
 
@@ -3340,6 +3368,192 @@ export async function deleteTimetableRuleAndCleanup(
 }
 
 
+
+function subjectAuditData(subject: SubjectWithTeachers | null): AuditLogData | null {
+  if (subject === null) { return null; }
+  return {
+    code: subject.code,
+    name: subject.name,
+    type: subject.type,
+    is_mandatory: subject.is_mandatory,
+    counts_as: subject.counts_as,
+    color: subject.color,
+    baseline_held: subject.baseline_held,
+    baseline_attended: subject.baseline_attended,
+    teachers: subject.teachers.map((teacher) => teacher.name),
+  };
+}
+
+const CalendarEventAuditSchema = z.object({
+  type: CalendarEventTypeSchema,
+  title: z.string().min(1),
+  start_date: z.iso.date(),
+  end_date: z.iso.date().nullable(),
+  end_tbd: z.boolean(),
+  suppress_classes: z.boolean(),
+  scope: CalendarEventScopeSchema,
+  scope_target: z.string().nullable(),
+});
+
+const ExceptionAuditSchema = z.object({
+  date: z.iso.date(),
+  rule_id: z.uuid().nullable(),
+  action: ExceptionActionSchema,
+  payload: z.string().nullable(),
+  note: z.string().nullable(),
+  source: ExceptionSourceSchema,
+});
+
+const SubjectAuditSchema = z.object({
+  code: z.string().min(1),
+  name: z.string().min(1),
+  type: SubjectTypeSchema,
+  is_mandatory: z.boolean(),
+  counts_as: z.number().int().min(1),
+  color: SubjectColorSchema,
+  baseline_held: z.number().int().min(0),
+  baseline_attended: z.number().int().min(0),
+  teachers: z.array(z.string()),
+});
+
+function parseCalendarEventAudit(data: unknown): CalendarEventMutationInput {
+  const parsed = CalendarEventAuditSchema.parse(data);
+  const rawTarget: unknown = parsed.scope_target === null ? null : JSON.parse(parsed.scope_target);
+  return {
+    type: parsed.type,
+    title: parsed.title,
+    start_date: parsed.start_date,
+    end_date: parsed.end_date,
+    end_tbd: parsed.end_tbd,
+    suppress_classes: parsed.suppress_classes,
+    scope: parsed.scope,
+    scope_target: rawTarget === null ? null : CalendarEventScopeTargetSchema.parse(rawTarget),
+  };
+}
+
+function parseExceptionAudit(data: unknown): ExceptionMutationInput {
+  const parsed = ExceptionAuditSchema.parse(data);
+  const rawPayload: unknown = parsed.payload === null ? {} : JSON.parse(parsed.payload);
+  return {
+    date: parsed.date,
+    rule_id: parsed.rule_id,
+    action: parsed.action,
+    payload: ExceptionPayloadSchema.parse(rawPayload),
+    note: parsed.note,
+    source: parsed.source,
+  };
+}
+
+export async function undoAuditEntry(
+  backend: AttendBackend,
+  userId: string,
+  entry: AuditLogEntry,
+): Promise<void> {
+  if (entry.entity === "calendar_events") {
+    if (entry.old_data === null) {
+      if (entry.new_data === null) { throw new Error("This audit entry has nothing to undo."); }
+      await backend.deleteCalendarEvent(userId, entry.entity_id);
+      return;
+    }
+    const input = parseCalendarEventAudit(entry.old_data);
+    if (entry.new_data === null) {
+      await backend.createCalendarEvent(userId, input);
+    } else {
+      await backend.updateCalendarEvent(userId, entry.entity_id, input);
+    }
+    return;
+  }
+  if (entry.entity === "exceptions") {
+    if (entry.old_data === null) {
+      if (entry.new_data === null) { throw new Error("This audit entry has nothing to undo."); }
+      await backend.deleteException(userId, entry.entity_id);
+      return;
+    }
+    const input = parseExceptionAudit(entry.old_data);
+    if (entry.new_data === null) {
+      await backend.createException(userId, input);
+    } else {
+      await backend.updateException(userId, entry.entity_id, input);
+    }
+    return;
+  }
+  if (entry.entity === "subjects" && entry.old_data !== null) {
+    await backend.updateSubject(userId, entry.entity_id, SubjectAuditSchema.parse(entry.old_data));
+    return;
+  }
+  throw new Error("Undo is not supported for this audit entry.");
+}
+
+export async function changeSectionWithBaselines(
+  backend: AttendBackend,
+  params: {
+    readonly userId: string;
+    readonly username: string;
+    readonly section: string;
+    readonly trackingStartDate: string;
+  },
+): Promise<Profile> {
+  const profile = await backend.getProfile(params.userId);
+  if (profile === null) { throw new Error("Profile not found."); }
+  const [subjects, instances] = await Promise.all([
+    backend.listSubjectsWithTeachers(params.userId),
+    backend.listClassInstances(params.userId),
+  ]);
+  const updates = subjects.map((subject) => {
+    const statuses = instances
+      .filter((instance) =>
+        instance.subject_id === subject.id &&
+        (profile.tracking_start_date === null || instance.date >= profile.tracking_start_date)
+      )
+      .map((instance) => instance.status);
+    const summary = calculateSubjectAttendance(subject, statuses, profile.danger_margin);
+    const input: SubjectMutationInput = {
+      code: subject.code,
+      name: subject.name,
+      type: subject.type,
+      is_mandatory: subject.is_mandatory,
+      counts_as: subject.counts_as,
+      color: SubjectColorSchema.parse(subject.color),
+      teachers: subject.teachers.map((teacher) => teacher.name),
+      baseline_held: summary.heldWeighted,
+      baseline_attended: summary.attendedWeighted,
+    };
+    const oldInput: SubjectMutationInput = {
+      ...input,
+      baseline_held: subject.baseline_held,
+      baseline_attended: subject.baseline_attended,
+    };
+    return { subject, input, oldInput };
+  });
+  const completed: Array<(typeof updates)[number]> = [];
+  try {
+    for (const update of updates) {
+      await backend.updateSubject(params.userId, update.subject.id, update.input);
+      completed.push(update);
+    }
+    const saved = await backend.saveOnboarding(params.userId, params.username, {
+      program: profile.program ?? "",
+      semester: profile.semester ?? 1,
+      section: params.section,
+      sem_start: profile.sem_start ?? params.trackingStartDate,
+      sem_end: profile.sem_end,
+      tracking_start_date: params.trackingStartDate,
+    });
+    await backend.writeAuditLog(params.userId, "profiles", params.userId, {
+      section: profile.section,
+      tracking_start_date: profile.tracking_start_date,
+    }, {
+      section: saved.section,
+      tracking_start_date: saved.tracking_start_date,
+    }, "manual");
+    return saved;
+  } catch (error) {
+    await Promise.allSettled(completed.map((update) =>
+      backend.updateSubject(params.userId, update.subject.id, update.oldInput)
+    ));
+    throw error;
+  }
+}
 
 function calendarEventAuditData(e: CalendarEvent | null): AuditLogData | null {
   if (e === null) { return null; }

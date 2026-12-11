@@ -1891,7 +1891,7 @@ export const ExceptionSourceSchema = z.enum(["manual", "chat", "ocr"]);
 
 
 
-export type JsonValue = string | number | boolean | null | Readonly<Record<string, JsonValue>> | ReadonlyArray<JsonValue>;
+export type JsonValue = string | number | boolean | null | { readonly [key: string]: JsonValue } | ReadonlyArray<JsonValue>;
 export type AuditLogData = Readonly<Record<string, JsonValue>>;
 
 

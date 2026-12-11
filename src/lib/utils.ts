@@ -2,6 +2,7 @@ import { clsx, type ClassValue } from "clsx";
 import { twMerge } from "tailwind-merge";
 
 type ErrorWithMessage = {
+  readonly code?: string;
   readonly message: string;
 };
 
