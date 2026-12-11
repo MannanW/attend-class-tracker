@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import type { SupabaseClient } from "@supabase/supabase-js";
 
 import { compare, hash } from "bcryptjs";
 
@@ -158,47 +159,73 @@ export async function acknowledgeRecoveryCodeServer(params: {
  */
 export type VerifyRecoveryCodeResult = {
   readonly valid: boolean;
-  readonly userId: string | null;
 };
 
+type RecoveryVerification = {
+  readonly userId: string;
+  readonly codeHash: string;
+};
+
+async function verifyRecoveryCodeDetails(
+  adminClient: SupabaseClient,
+  params: {
+    readonly username: string;
+    readonly recoveryCode: string;
+  },
+): Promise<RecoveryVerification | null> {
+  const normalizedUsername = normalizeUsername(params.username);
+  if (!isValidUsername(normalizedUsername)) {
+    return null;
+  }
+  const { data: profile, error: profileError } = await adminClient
+    .from("profiles")
+    .select("id")
+    .eq("username", normalizedUsername)
+    .maybeSingle();
+  if (profileError !== null) {
+    throw new Error(`Could not verify recovery code: ${formatError(profileError)}`);
+  }
+  if (profile === null) {
+    return null;
+  }
+  const { data: codeRow, error: codeError } = await adminClient
+    .from("recovery_codes")
+    .select("user_id, code_hash")
+    .eq("user_id", profile.id)
+    .maybeSingle();
+  if (codeError !== null) {
+    throw new Error(`Could not verify recovery code: ${formatError(codeError)}`);
+  }
+  if (codeRow === null || codeRow.code_hash === null) {
+    return null;
+  }
+  const codeHash = String(codeRow.code_hash);
+  const isValid = await compare(params.recoveryCode.trim().toUpperCase(), codeHash);
+  return isValid ? { userId: profile.id, codeHash } : null;
+}
+
 export async function verifyRecoveryCodeServer(params: {
-  readonly accessToken: string;
+  readonly username: string;
   readonly recoveryCode: string;
 }): Promise<VerifyRecoveryCodeResult> {
   const adminClient = createSupabaseAdminClient();
   if (adminClient === null) {
     throw new Error("SUPABASE_SERVICE_ROLE_KEY is required on the server.");
   }
-  const { data: userData, error: userError } = await adminClient.auth.getUser(params.accessToken);
-  if (userError !== null || userData.user === null) {
-    throw new Error("Invalid or expired session.");
-  }
-  const { data: codeRow, error: codeError } = await adminClient
-    .from("recovery_codes")
-    .select("user_id, code_hash")
-    .eq("user_id", userData.user.id)
-    .maybeSingle();
-  if (codeError !== null) {
-    throw new Error(`Could not verify recovery code: ${formatError(codeError)}`);
-  }
-  if (codeRow === null || codeRow.code_hash === null) {
-    return { valid: false, userId: null };
-  }
-  const isValid = await compare(params.recoveryCode, String(codeRow.code_hash ?? ""));
-  return { valid: isValid, userId: isValid ? userData.user.id : null };
+  const verification = await verifyRecoveryCodeDetails(adminClient, params);
+  return { valid: verification !== null };
 }
 /**
  * Resets the user password using a verified one-time recovery code.
  * Invalidates (rotates) the used recovery code so it cannot be reused.
  *
- * @param params - The password reset parameters.
- * @param params.accessToken - The user's Supabase access token.
+ * @param params - The username, one-time code, and new password.
  * @param params.recoveryCode - The one-time recovery code.
  * @param params.newPassword - The new password to set.
  * @returns Whether the password was reset successfully.
  */
 export async function resetPasswordWithRecoveryCodeServer(params: {
-  readonly accessToken: string;
+  readonly username: string;
   readonly recoveryCode: string;
   readonly newPassword: string;
 }): Promise<{ readonly reset: boolean }> {
@@ -209,8 +236,22 @@ export async function resetPasswordWithRecoveryCodeServer(params: {
   if (params.newPassword.length < 6) {
     throw new Error("Password must be at least 6 characters.");
   }
-  const verification = await verifyRecoveryCodeServer(params);
-  if (!verification.valid || verification.userId === null) {
+  const verification = await verifyRecoveryCodeDetails(adminClient, params);
+  if (verification === null) {
+    throw new Error("Invalid or expired recovery code.");
+  }
+  const replacementHash = await hashRecoveryCodeServerSide(generateRecoveryCode());
+  const { data: rotated, error: rotateError } = await adminClient
+    .from("recovery_codes")
+    .update({ code_hash: replacementHash })
+    .eq("user_id", verification.userId)
+    .eq("code_hash", verification.codeHash)
+    .select("user_id")
+    .maybeSingle();
+  if (rotateError !== null) {
+    throw new Error(`Could not invalidate recovery code: ${formatError(rotateError)}`);
+  }
+  if (rotated === null) {
     throw new Error("Invalid or expired recovery code.");
   }
   const { error: updateError } = await adminClient.auth.admin.updateUserById(
@@ -218,15 +259,17 @@ export async function resetPasswordWithRecoveryCodeServer(params: {
     { password: params.newPassword },
   );
   if (updateError !== null) {
+    const { data: restored, error: rollbackError } = await adminClient
+      .from("recovery_codes")
+      .update({ code_hash: verification.codeHash })
+      .eq("user_id", verification.userId)
+      .eq("code_hash", replacementHash)
+      .select("user_id")
+      .maybeSingle();
+    if (rollbackError !== null || restored === null) {
+      throw new Error(`Could not reset password or restore recovery code: ${formatError(updateError)}; ${formatError(rollbackError)}`);
+    }
     throw new Error(`Could not reset password: ${formatError(updateError)}`);
-  }
-  // Rotate/invalidate the used recovery code so it cannot be reused.
-  const { error: rotateError } = await adminClient
-    .from("recovery_codes")
-    .update({ code_hash: null })
-    .eq("user_id", verification.userId);
-  if (rotateError !== null) {
-    throw new Error(`Could not invalidate recovery code: ${formatError(rotateError)}`);
   }
   return { reset: true };
 }

@@ -1,5 +1,5 @@
 ﻿import { Link, useRouterState } from "@tanstack/react-router";
-import { BarChart3, BookOpen, Calendar, CalendarClock, Home, LogOut } from "lucide-react";
+import { BarChart3, BookOpen, Calendar, CalendarClock, History, Home, LogOut } from "lucide-react";
 import type { ReactElement, ReactNode } from "react";
 
 import { Button } from "@/components/ui/button";
@@ -36,9 +36,9 @@ export function AppShell({ children }: { readonly children: ReactNode }): ReactE
               <p className="text-sm font-semibold leading-none tracking-tight">Attend</p>
               {profile !== null && profile.program !== null ? (
                 <p className="mt-0.5 text-[11px] text-muted-foreground">
-                  @{profile.username} Â· {profile.program} S{profile.semester ?? "-"}
+                  @{profile.username} · {profile.program} S{profile.semester ?? "-"}
                   {profile.section !== null && profile.section.length > 0
-                    ? ` Â· ${profile.section}`
+                    ? ` · ${profile.section}`
                     : ""}
                 </p>
               ) : null}
@@ -46,6 +46,9 @@ export function AppShell({ children }: { readonly children: ReactNode }): ReactE
           </div>
 
           <div className="flex items-center gap-1">
+            <Button asChild type="button" variant="ghost" size="icon" className="h-8 w-8 text-muted-foreground">
+              <Link to="/audit" aria-label="Audit History"><History className="h-4 w-4" /></Link>
+            </Button>
             <nav className="hidden items-center gap-1 sm:flex" aria-label="Primary navigation">
               {NAV_ITEMS.map((item) => {
                 const Icon = item.icon;

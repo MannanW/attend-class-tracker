@@ -91,6 +91,7 @@ import {
   ExceptionPayloadSchema,
   SubjectTypeSchema,
   SubjectColorSchema,
+  normalizeCalendarEventInput,
 
 
 
@@ -294,6 +295,12 @@ export type AttendBackend = {
 
 
 
+  updatePendingInstance(
+    userId: string,
+    instanceId: string,
+    input: NewClassInstance,
+  ): Promise<ClassInstance>;
+
   listCalendarEvents(userId: string): Promise<ReadonlyArray<CalendarEvent>>;
 
 
@@ -306,7 +313,7 @@ export type AttendBackend = {
 
 
 
-    input: CalendarEventMutationInput,
+      rawInput: CalendarEventMutationInput,
 
 
 
@@ -326,7 +333,7 @@ export type AttendBackend = {
 
 
 
-    input: CalendarEventMutationInput,
+      rawInput: CalendarEventMutationInput,
 
 
 
@@ -467,6 +474,33 @@ function validateSubjectBaselines(input: SubjectMutationInput): void {
   const attended = input.baseline_attended ?? 0;
   if (!Number.isInteger(held) || !Number.isInteger(attended) || held < 0 || attended < 0 || attended > held) {
     throw new Error("Baseline attended must be an integer between 0 and baseline held.");
+  }
+}
+
+function validateExceptionInput(input: ExceptionMutationInput): void {
+  z.iso.date().parse(input.date);
+  if (input.rule_id === null) {
+    throw new Error("Choose a timetable rule for this exception.");
+  }
+  if (input.action === "move") {
+    if (input.payload.date === undefined || input.payload.date === input.date) {
+      throw new Error("Moved classes need a different target date.");
+    }
+    z.iso.date().parse(input.payload.date);
+  }
+  if (input.action === "room_change" && (input.payload.location === undefined || input.payload.location.trim().length === 0)) {
+    throw new Error("Room changes need a location.");
+  }
+  if (input.action === "teacher_change" && input.payload.teachers === undefined) {
+    throw new Error("Teacher changes need a teacher list.");
+  }
+  const start = input.payload.start_time;
+  const end = input.payload.end_time;
+  if ((start === undefined) !== (end === undefined)) {
+    throw new Error("Exception time ranges need both start and end times.");
+  }
+  if (start !== undefined && end !== undefined && normalizeTimeString(end) <= normalizeTimeString(start)) {
+    throw new Error("Exception end time must be after its start time.");
   }
 }
 
@@ -2150,6 +2184,34 @@ export function createSupabaseAttendBackend(client: SupabaseClient): AttendBacke
 
 
 
+    async updatePendingInstance(
+      userId: string,
+      instanceId: string,
+      input: NewClassInstance,
+    ): Promise<ClassInstance> {
+      const { data, error } = await client
+        .from("class_instances")
+        .update({
+          rule_id: input.rule_id,
+          subject_id: input.subject_id,
+          date: input.date,
+          start_time: input.start_time,
+          end_time: input.end_time,
+          location: input.location,
+          teachers: [...input.teachers],
+          source: input.source,
+        })
+        .eq("id", instanceId)
+        .eq("user_id", userId)
+        .eq("status", "pending")
+        .select("id, user_id, rule_id, subject_id, date, start_time, end_time, location, teachers, status, source")
+        .single();
+      if (error !== null) {
+        throw new Error(`Failed to update pending class instance: ${error.message}`);
+      }
+      return ClassInstanceSchema.parse(data);
+    },
+
     async listCalendarEvents(userId: string): Promise<ReadonlyArray<CalendarEvent>> {
 
 
@@ -2202,11 +2264,12 @@ export function createSupabaseAttendBackend(client: SupabaseClient): AttendBacke
 
 
 
-      input: CalendarEventMutationInput,
+      rawInput: CalendarEventMutationInput,
 
 
 
     ): Promise<CalendarEvent> {
+      const input = normalizeCalendarEventInput(rawInput);
 
 
 
@@ -2306,11 +2369,12 @@ export function createSupabaseAttendBackend(client: SupabaseClient): AttendBacke
 
 
 
-      input: CalendarEventMutationInput,
+      rawInput: CalendarEventMutationInput,
 
 
 
     ): Promise<CalendarEvent> {
+      const input = normalizeCalendarEventInput(rawInput);
 
 
 
@@ -2458,6 +2522,7 @@ export function createSupabaseAttendBackend(client: SupabaseClient): AttendBacke
 
 
     ): Promise<z.infer<typeof ExceptionSchema>> {
+      validateExceptionInput(input);
 
 
 
@@ -2555,6 +2620,7 @@ export function createSupabaseAttendBackend(client: SupabaseClient): AttendBacke
 
 
 
+      validateExceptionInput(input);
       const { data: oldData } = await client
         .from("exceptions")
         .select("id, user_id, date, rule_id, action, payload, note, source, created_at")
@@ -2923,27 +2989,59 @@ export function syncWindowInstances(
     const instanceKey = (instance: { readonly rule_id: string | null; readonly date: string }): string =>
       (instance.rule_id ?? "none") + ":" + instance.date;
     const desiredKeys = new Set(upsertable.map(instanceKey));
-    const exceptionKeys = new Set(activeExceptions.map(instanceKey));
-    const pastPendingUpdates: Array<Promise<ClassInstance>> = [];
+    const exceptionUpdates: Array<Promise<ClassInstance>> = [];
     for (const exception of activeExceptions) {
-      if (exception.action !== "cancel" && exception.action !== "move") { continue; }
+      if (exception.action === "extra") { continue; }
       const original = existingInstances.find((instance) =>
         instance.date === exception.date &&
         instance.rule_id === exception.rule_id &&
         instance.status === "pending" &&
         !isFuturePendingInstance(instance, nowParts)
       );
-      if (original !== undefined) {
-        pastPendingUpdates.push(backend.updateInstanceStatus(params.userId, original.id, "cancelled"));
+      if (original === undefined) { continue; }
+      if (exception.action === "cancel") {
+        exceptionUpdates.push(backend.updateInstanceStatus(params.userId, original.id, "cancelled"));
+        continue;
+      }
+      const resolvedOriginal = applyExceptionsToPlanned([{
+        user_id: original.user_id,
+        rule_id: original.rule_id,
+        subject_id: original.subject_id,
+        date: original.date,
+        start_time: original.start_time,
+        end_time: original.end_time,
+        location: original.location,
+        teachers: original.teachers,
+        status: original.status,
+        source: original.source,
+      }], [exception], rules)[0];
+      if (resolvedOriginal !== undefined) {
+        exceptionUpdates.push(backend.updatePendingInstance(params.userId, original.id, resolvedOriginal));
       }
     }
-    await Promise.all(pastPendingUpdates);
+    for (const existing of existingInstances) {
+      if (existing.status !== "pending" || !isFuturePendingInstance(existing, nowParts)) { continue; }
+      const desired = upsertable.find((instance) => instanceKey(instance) === instanceKey(existing));
+      if (desired === undefined) { continue; }
+      const teachersChanged = desired.teachers.length !== existing.teachers.length || desired.teachers.some((teacher, index) => teacher !== existing.teachers[index]);
+      if (
+        desired.subject_id !== existing.subject_id ||
+        desired.start_time !== existing.start_time ||
+        desired.end_time !== existing.end_time ||
+        desired.location !== existing.location ||
+        desired.source !== existing.source ||
+        teachersChanged
+      ) {
+        exceptionUpdates.push(backend.updatePendingInstance(params.userId, existing.id, desired));
+      }
+    }
+    await Promise.all(exceptionUpdates);
     const stalePendingIds = existingInstances
       .filter((instance) => {
         if (!isFuturePendingInstance(instance, nowParts)) { return false; }
         if (bounds !== null && (instance.date < bounds.windowStart || instance.date > bounds.windowEnd)) { return false; }
         const key = instanceKey(instance);
-        return !desiredKeys.has(key) || exceptionKeys.has(key);
+        return !desiredKeys.has(key);
       })
       .map((instance) => instance.id);
     await backend.deleteInstancesByIds(params.userId, stalePendingIds);
@@ -3495,6 +3593,16 @@ export async function changeSectionWithBaselines(
 ): Promise<Profile> {
   const profile = await backend.getProfile(params.userId);
   if (profile === null) { throw new Error("Profile not found."); }
+  z.iso.date().parse(params.trackingStartDate);
+  if (params.section.trim().length === 0) { throw new Error("Section is required."); }
+  const previousTrackingStart = profile.tracking_start_date ?? profile.sem_start;
+  if (
+    (previousTrackingStart !== null && params.trackingStartDate < previousTrackingStart) ||
+    (profile.sem_start !== null && params.trackingStartDate < profile.sem_start) ||
+    (profile.sem_end !== null && params.trackingStartDate > profile.sem_end)
+  ) {
+    throw new Error("The new tracking date must stay within the semester and after the previous tracking start.");
+  }
   const [subjects, instances] = await Promise.all([
     backend.listSubjectsWithTeachers(params.userId),
     backend.listClassInstances(params.userId),
@@ -3503,7 +3611,8 @@ export async function changeSectionWithBaselines(
     const statuses = instances
       .filter((instance) =>
         instance.subject_id === subject.id &&
-        (profile.tracking_start_date === null || instance.date >= profile.tracking_start_date)
+        (profile.tracking_start_date === null || instance.date >= profile.tracking_start_date) &&
+        instance.date < params.trackingStartDate
       )
       .map((instance) => instance.status);
     const summary = calculateSubjectAttendance(subject, statuses, profile.danger_margin);
@@ -3526,10 +3635,11 @@ export async function changeSectionWithBaselines(
     return { subject, input, oldInput };
   });
   const completed: Array<(typeof updates)[number]> = [];
+  let profileChanged = false;
   try {
     for (const update of updates) {
-      await backend.updateSubject(params.userId, update.subject.id, update.input);
       completed.push(update);
+      await backend.updateSubject(params.userId, update.subject.id, update.input);
     }
     const saved = await backend.saveOnboarding(params.userId, params.username, {
       program: profile.program ?? "",
@@ -3539,6 +3649,7 @@ export async function changeSectionWithBaselines(
       sem_end: profile.sem_end,
       tracking_start_date: params.trackingStartDate,
     });
+    profileChanged = true;
     await backend.writeAuditLog(params.userId, "profiles", params.userId, {
       section: profile.section,
       tracking_start_date: profile.tracking_start_date,
@@ -3548,9 +3659,20 @@ export async function changeSectionWithBaselines(
     }, "manual");
     return saved;
   } catch (error) {
-    await Promise.allSettled(completed.map((update) =>
+    const rollbacks: Array<Promise<unknown>> = completed.map((update) =>
       backend.updateSubject(params.userId, update.subject.id, update.oldInput)
-    ));
+    );
+    if (profileChanged) {
+      rollbacks.push(backend.saveOnboarding(params.userId, params.username, {
+        program: profile.program ?? "",
+        semester: profile.semester ?? 1,
+        section: profile.section ?? "",
+        sem_start: profile.sem_start ?? params.trackingStartDate,
+        sem_end: profile.sem_end,
+        tracking_start_date: profile.tracking_start_date ?? profile.sem_start ?? params.trackingStartDate,
+      }));
+    }
+    await Promise.allSettled(rollbacks);
     throw error;
   }
 }

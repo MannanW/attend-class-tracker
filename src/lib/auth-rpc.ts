@@ -23,7 +23,7 @@ export const acknowledgeRecoveryCodeFn = createServerFn({ method: "POST" })
   });
 
 export const verifyRecoveryCodeFn = createServerFn({ method: "POST" })
-  .validator(z.object({ accessToken: z.string().min(1), recoveryCode: z.string().min(1) }))
+  .validator(z.object({ username: z.string().min(1), recoveryCode: z.string().min(1) }))
   .handler(async ({ data }) => {
     const { verifyRecoveryCodeServer } = await import("../server/recovery-code.server");
     return verifyRecoveryCodeServer(data);
@@ -31,7 +31,7 @@ export const verifyRecoveryCodeFn = createServerFn({ method: "POST" })
 
 export const resetPasswordWithRecoveryCodeFn = createServerFn({ method: "POST" })
   .validator(z.object({
-    accessToken: z.string().min(1),
+    username: z.string().min(1),
     recoveryCode: z.string().min(1),
     newPassword: z.string().min(6),
   }))

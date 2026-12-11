@@ -14,6 +14,7 @@ import { Route as AuthRouteImport } from './routes/auth'
 import { Route as OnboardingRouteImport } from './routes/onboarding'
 import { Route as AppIndexRouteImport } from './routes/_app/index'
 import { Route as AppAttendanceRouteImport } from './routes/_app/attendance'
+import { Route as AppAuditRouteImport } from './routes/_app/audit'
 import { Route as AppCalendarRouteImport } from './routes/_app/calendar'
 import { Route as AppCalendarImportRouteImport } from './routes/_app/calendar-import'
 import { Route as AppSubjectsRouteImport } from './routes/_app/subjects'
@@ -42,6 +43,11 @@ const AppIndexRoute = AppIndexRouteImport.update({
 const AppAttendanceRoute = AppAttendanceRouteImport.update({
   id: '/attendance',
   path: '/attendance',
+  getParentRoute: () => AppRoute,
+} as any)
+const AppAuditRoute = AppAuditRouteImport.update({
+  id: '/audit',
+  path: '/audit',
   getParentRoute: () => AppRoute,
 } as any)
 const AppCalendarRoute = AppCalendarRouteImport.update({
@@ -75,6 +81,7 @@ export interface FileRoutesByFullPath {
   '/auth': typeof AuthRoute
   '/onboarding': typeof OnboardingRoute
   '/attendance': typeof AppAttendanceRoute
+  '/audit': typeof AppAuditRoute
   '/calendar': typeof AppCalendarRoute
   '/calendar-import': typeof AppCalendarImportRoute
   '/subjects': typeof AppSubjectsRoute
@@ -85,6 +92,7 @@ export interface FileRoutesByTo {
   '/auth': typeof AuthRoute
   '/onboarding': typeof OnboardingRoute
   '/attendance': typeof AppAttendanceRoute
+  '/audit': typeof AppAuditRoute
   '/calendar': typeof AppCalendarRoute
   '/calendar-import': typeof AppCalendarImportRoute
   '/subjects': typeof AppSubjectsRoute
@@ -98,6 +106,7 @@ export interface FileRoutesById {
   '/auth': typeof AuthRoute
   '/onboarding': typeof OnboardingRoute
   '/_app/attendance': typeof AppAttendanceRoute
+  '/_app/audit': typeof AppAuditRoute
   '/_app/calendar': typeof AppCalendarRoute
   '/_app/calendar-import': typeof AppCalendarImportRoute
   '/_app/subjects': typeof AppSubjectsRoute
@@ -112,6 +121,7 @@ export interface FileRouteTypes {
     | '/auth'
     | '/onboarding'
     | '/attendance'
+    | '/audit'
     | '/calendar'
     | '/calendar-import'
     | '/subjects'
@@ -122,6 +132,7 @@ export interface FileRouteTypes {
     | '/auth'
     | '/onboarding'
     | '/attendance'
+    | '/audit'
     | '/calendar'
     | '/calendar-import'
     | '/subjects'
@@ -134,6 +145,7 @@ export interface FileRouteTypes {
     | '/auth'
     | '/onboarding'
     | '/_app/attendance'
+    | '/_app/audit'
     | '/_app/calendar'
     | '/_app/calendar-import'
     | '/_app/subjects'
@@ -185,6 +197,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AppAttendanceRouteImport
       parentRoute: typeof AppRoute
     }
+    '/_app/audit': {
+      id: '/_app/audit'
+      path: '/audit'
+      fullPath: '/audit'
+      preLoaderRoute: typeof AppAuditRouteImport
+      parentRoute: typeof AppRoute
+    }
     '/_app/calendar': {
       id: '/_app/calendar'
       path: '/calendar'
@@ -225,6 +244,7 @@ declare module '@tanstack/react-router' {
 
 interface AppRouteChildren {
   AppAttendanceRoute: typeof AppAttendanceRoute
+  AppAuditRoute: typeof AppAuditRoute
   AppCalendarRoute: typeof AppCalendarRoute
   AppCalendarImportRoute: typeof AppCalendarImportRoute
   AppSubjectsRoute: typeof AppSubjectsRoute
@@ -235,6 +255,7 @@ interface AppRouteChildren {
 
 const AppRouteChildren: AppRouteChildren = {
   AppAttendanceRoute: AppAttendanceRoute,
+  AppAuditRoute: AppAuditRoute,
   AppCalendarRoute: AppCalendarRoute,
   AppCalendarImportRoute: AppCalendarImportRoute,
   AppSubjectsRoute: AppSubjectsRoute,

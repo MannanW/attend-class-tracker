@@ -29,5 +29,3 @@ export function getOcrDraft(kind: OcrDraft["kind"]): OcrDraft | null {
 export function clearOcrDraft(): void {
   activeDraft = null;
 }
-
-// __APPLY_PATCH_WRITE_MARKER__

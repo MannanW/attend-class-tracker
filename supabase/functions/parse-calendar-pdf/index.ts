@@ -1,5 +1,6 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.120.0";
+import { LovableAiError, parseDocumentWithLovable } from "../_shared/lovable-ai.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -8,10 +9,53 @@ const corsHeaders = {
 
 const ENDPOINT = "parse-calendar-pdf";
 const FILE_KIND = "pdf";
-const AI_KEY_ENV = "AI_PARSE_CALENDAR_PDF_KEY";
-const NOT_CONFIGURED_MSG = "AI provider key not configured: set " + AI_KEY_ENV + " in Edge Function secrets.";
+const AI_KEY_ENV = "LOVABLE_API_KEY";
+const NOT_CONFIGURED_MSG = "Lovable AI is not configured. Set " + AI_KEY_ENV + " in Edge Function secrets.";
 const RATE_LIMIT_MAX = 10;
 const RATE_LIMIT_WINDOW_MS = 60 * 60 * 1000;
+const MAX_BASE64_LENGTH = 14_000_000;
+
+const RESPONSE_SCHEMA = {
+  type: "object",
+  additionalProperties: false,
+  properties: {
+    events: {
+      type: "array",
+      items: {
+        type: "object",
+        additionalProperties: false,
+        properties: {
+          type: { type: "string", enum: ["holiday", "break", "exam", "event"] },
+          title: { type: "string" },
+          start_date: { type: "string" },
+          end_date: { type: ["string", "null"] },
+          end_tbd: { type: "boolean" },
+          suppress_classes: { type: "boolean" },
+          scope: { type: "string", enum: ["full_period", "single_day", "single_slot"] },
+          scope_target: {
+            type: ["object", "null"],
+            additionalProperties: false,
+            properties: {
+              date: { type: "string" },
+              subject_codes: { type: "array", items: { type: "string" } },
+              start_time: { type: "string" },
+              end_time: { type: "string" },
+            },
+          },
+        },
+        required: ["type", "title", "start_date", "end_date", "end_tbd", "suppress_classes", "scope", "scope_target"],
+      },
+    },
+  },
+  required: ["events"],
+};
+
+const SYSTEM_PROMPT = `You extract academic calendar events from PDF documents. Return only events supported by the document; never invent dates or exam scopes.
+All dates must be Asia/Kolkata calendar dates in YYYY-MM-DD format, using the year printed in the document.
+Use full_period for holidays, breaks, or exam periods spanning multiple days; single_day when all classes are affected on one date; and single_slot only for a specific subject or time slot on one date.
+end_date is null when the end is not stated, and end_tbd is true only when the document explicitly leaves the end open. An open-ended full_period exam must have suppress_classes=true.
+For full_period, scope_target=null. For single_day, scope_target.date=start_date. For single_slot, include relevant subject_codes and/or a 24-hour HH:mm start_time/end_time range.
+Set suppress_classes=false for informational events that do not cancel classes.`;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -66,40 +110,6 @@ serve(async (req: Request): Promise<Response> => {
     return jsonResponse({ error: "Invalid or expired session." }, 401);
   }
 
-  // Per-user rate limit tracked in Postgres via the service role (server-side only).
-  // Requires public.ai_rate_limits (apply via Lovable; see AGENTS.md).
-  let rateCount: number | null = null;
-  try {
-    const windowStart = Math.floor(Date.now() / RATE_LIMIT_WINDOW_MS) * RATE_LIMIT_WINDOW_MS;
-    const serviceClient = createClient(supabaseUrl, serviceRoleKey);
-    const { data: existing } = await serviceClient
-      .from("ai_rate_limits")
-      .select("count")
-      .eq("user_id", user.id)
-      .eq("endpoint", ENDPOINT)
-      .eq("window_start", windowStart)
-      .maybeSingle();
-    const current = existing?.count ?? 0;
-    if (current >= RATE_LIMIT_MAX) {
-      return jsonResponse({ error: "Rate limit exceeded. Try again later." }, 429);
-    }
-    const { error: rateError } = await serviceClient
-      .from("ai_rate_limits")
-      .upsert(
-        { user_id: user.id, endpoint: ENDPOINT, window_start: windowStart, count: current + 1 },
-        { onConflict: "user_id, endpoint, window_start" },
-      );
-    if (rateError !== null) {
-      throw rateError;
-    }
-    rateCount = current + 1;
-  } catch {
-    return jsonResponse(
-      { error: "Rate-limit tracking is not configured yet. Apply the ai_rate_limits migration via Lovable, then retry." },
-      503,
-    );
-  }
-
   const aiKey = Deno.env.get(AI_KEY_ENV);
   if (aiKey === undefined || aiKey.length === 0) {
     return jsonResponse({ error: NOT_CONFIGURED_MSG }, 503);
@@ -120,12 +130,44 @@ serve(async (req: Request): Promise<Response> => {
       fileBase64 = asString(body.pdf_base64);
     }
   }
-  if (fileBase64 === null) {
+  if (fileBase64 === null || fileBase64.length === 0) {
     return jsonResponse({ error: "No " + FILE_KIND + " provided." }, 400);
   }
-
-  return jsonResponse({
-    error: "AI provider not wired. Set " + AI_KEY_ENV + " and implement the provider call.",
-    events: [],
-  }, 501);
+  if (fileBase64.length > MAX_BASE64_LENGTH) {
+    return jsonResponse({ error: "PDF is too large (max 10 MB)." }, 413);
+  }
+  try {
+    const serviceClient = createClient(supabaseUrl, serviceRoleKey);
+    const { data: allowed, error: rateError } = await serviceClient.rpc("consume_ai_rate_limit", {
+      p_user_id: user.id,
+      p_endpoint: ENDPOINT,
+      p_window_start: Math.floor(Date.now() / RATE_LIMIT_WINDOW_MS) * RATE_LIMIT_WINDOW_MS,
+      p_max: RATE_LIMIT_MAX,
+    });
+    if (rateError !== null) { throw rateError; }
+    if (allowed !== true) {
+      return jsonResponse({ error: "Rate limit exceeded. Try again later." }, 429);
+    }
+  } catch {
+    return jsonResponse(
+      { error: "Rate-limit tracking is not configured yet. Apply the ai_rate_limits SQL via Lovable, then retry." },
+      503,
+    );
+  }
+  try {
+    const parsed = await parseDocumentWithLovable({
+      apiKey: aiKey,
+      systemPrompt: SYSTEM_PROMPT,
+      userPrompt: "Extract every academic calendar event from this PDF.",
+      attachment: { type: "file", file: { filename: "academic-calendar.pdf", file_data: `data:application/pdf;base64,${fileBase64}` } },
+      schemaName: "academic_calendar",
+      schema: RESPONSE_SCHEMA,
+    });
+    return jsonResponse(parsed);
+  } catch (error) {
+    if (error instanceof LovableAiError) {
+      return jsonResponse({ error: error.message, events: [] }, error.status);
+    }
+    return jsonResponse({ error: "Calendar parsing failed. Retry or use manual entry.", events: [] }, 500);
+  }
 });

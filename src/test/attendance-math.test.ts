@@ -97,4 +97,15 @@ describe("Attendance formulas", () => {
     expect(optionalCourse.isDanger).toBe(false);
     expect(optionalCourse.statusMessage).toBe("Optional subject");
   });
+
+  it("combines a mid-semester baseline with only the tracked statuses supplied", () => {
+    const result = calculateSubjectAttendance(
+      { is_mandatory: true, counts_as: 1, baseline_held: 8, baseline_attended: 6 },
+      ["present", "absent", "pending", "cancelled"],
+      2,
+    );
+    expect(result.attendedWeighted).toBe(7);
+    expect(result.heldWeighted).toBe(10);
+    expect(result.percentage).toBe(70);
+  });
 });

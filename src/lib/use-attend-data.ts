@@ -5,10 +5,12 @@ import { useEffect, useRef } from "react";
 
 import type { AttendBackend } from "./attend-repository";
 import {
+  changeSectionWithBaselines,
   createSupabaseAttendBackend,
   createTimetableRuleAndSync,
   deleteTimetableRuleAndCleanup,
   syncWindowInstances,
+  undoAuditEntry,
   updateTimetableRuleAndSync,
 } from "./attend-repository";
 import type {
@@ -23,6 +25,7 @@ import type {
   Exception,
   ExceptionMutationInput,
   AuditLogEntry,
+  Profile,
 } from "./domain";
 import { getKolkataNowParts } from "./kolkata-date";
 import { getSupabaseBrowserClient } from "./supabase/client";
@@ -457,6 +460,53 @@ export function useAuditLogQuery(
     queryFn: async () => {
       if (userId === undefined) { return []; }
       return getRequiredBackend().listAuditLog(userId);
+    },
+  });
+}
+
+export function useUndoAuditMutation(
+  userId: string | undefined,
+  schedule?: WindowMutationSchedule,
+): UseMutationResult<void, Error, AuditLogEntry> {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async (entry) => {
+      if (userId === undefined) { throw new Error("Sign in required."); }
+      await undoAuditEntry(getRequiredBackend(), userId, entry);
+    },
+    onSuccess: async () => {
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["audit_log", userId] }),
+        queryClient.invalidateQueries({ queryKey: ["calendar_events", userId] }),
+        queryClient.invalidateQueries({ queryKey: ["exceptions", userId] }),
+        queryClient.invalidateQueries({ queryKey: ["subjects", userId] }),
+      ]);
+      await syncAfterMutation(queryClient, schedule);
+    },
+  });
+}
+
+export function useChangeSectionMutation(
+  userId: string | undefined,
+  username: string | undefined,
+): UseMutationResult<Profile, Error, { readonly section: string; readonly trackingStartDate: string }> {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async (input) => {
+      if (userId === undefined || username === undefined) { throw new Error("Sign in required."); }
+      return changeSectionWithBaselines(getRequiredBackend(), {
+        userId,
+        username,
+        section: input.section,
+        trackingStartDate: input.trackingStartDate,
+      });
+    },
+    onSuccess: async () => {
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["subjects", userId] }),
+        queryClient.invalidateQueries({ queryKey: ["class_instances", userId] }),
+        queryClient.invalidateQueries({ queryKey: ["audit_log", userId] }),
+      ]);
     },
   });
 }

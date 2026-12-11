@@ -18,6 +18,8 @@ import {
   acknowledgeRecoveryCodeFn,
   checkUsernameAvailabilityFn,
   issueRecoveryCodeFn,
+  resetPasswordWithRecoveryCodeFn,
+  verifyRecoveryCodeFn,
 } from "@/lib/auth-rpc";
 
 export const Route = createFileRoute("/auth")({
@@ -68,6 +70,14 @@ function AuthPage(): ReactElement {
   const [savedChecked, setSavedChecked] = useState<boolean>(false);
   const [copiedCode, setCopiedCode] = useState<boolean>(false);
   const [acknowledging, setAcknowledging] = useState<boolean>(false);
+  const [recoveryOpen, setRecoveryOpen] = useState(false);
+  const [recoveryVerified, setRecoveryVerified] = useState(false);
+  const [recoveryUsername, setRecoveryUsername] = useState("");
+  const [recoveryCodeInput, setRecoveryCodeInput] = useState("");
+  const [recoveryPassword, setRecoveryPassword] = useState("");
+  const [recoveryPasswordConfirm, setRecoveryPasswordConfirm] = useState("");
+  const [recoveryBusy, setRecoveryBusy] = useState(false);
+  const [recoveryError, setRecoveryError] = useState<string | null>(null);
 
   const normalizedUsername = normalizeUsername(usernameInput);
 
@@ -258,6 +268,63 @@ function AuthPage(): ReactElement {
     }
   };
 
+  const handleVerifyRecovery = async (event: { readonly preventDefault: () => void }): Promise<void> => {
+    event.preventDefault();
+    setRecoveryError(null);
+    const username = normalizeUsername(recoveryUsername);
+    if (!isValidUsername(username) || recoveryCodeInput.trim().length === 0) {
+      setRecoveryError("Enter your username and recovery code.");
+      return;
+    }
+    setRecoveryBusy(true);
+    try {
+      const result = await verifyRecoveryCodeFn({
+        data: { username, recoveryCode: recoveryCodeInput.trim() },
+      });
+      if (!result.valid) {
+        setRecoveryError("Invalid username or recovery code.");
+        return;
+      }
+      setRecoveryVerified(true);
+    } catch (error) {
+      setRecoveryError(error instanceof Error ? error.message : "Could not verify recovery code.");
+    } finally {
+      setRecoveryBusy(false);
+    }
+  };
+
+  const handleResetPassword = async (event: { readonly preventDefault: () => void }): Promise<void> => {
+    event.preventDefault();
+    setRecoveryError(null);
+    if (recoveryPassword.length < 6) {
+      setRecoveryError("Password must be at least 6 characters.");
+      return;
+    }
+    if (recoveryPassword !== recoveryPasswordConfirm) {
+      setRecoveryError("Passwords do not match.");
+      return;
+    }
+    setRecoveryBusy(true);
+    try {
+      const username = normalizeUsername(recoveryUsername);
+      await resetPasswordWithRecoveryCodeFn({
+        data: { username, recoveryCode: recoveryCodeInput.trim(), newPassword: recoveryPassword },
+      });
+      setUsernameInput(username);
+      setRecoveryPassword("");
+      setRecoveryPasswordConfirm("");
+      setRecoveryCodeInput("");
+      setRecoveryVerified(false);
+      setRecoveryOpen(false);
+      setMode("signin");
+      toast.success("Password reset. Sign in with your new password.");
+    } catch (error) {
+      setRecoveryError(error instanceof Error ? error.message : "Could not reset password.");
+    } finally {
+      setRecoveryBusy(false);
+    }
+  };
+
   if (recoveryCode !== null) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-background px-4 py-8">
@@ -313,6 +380,98 @@ function AuthPage(): ReactElement {
             >
               {acknowledging ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
               <span>Continue</span>
+            </Button>
+          </CardContent>
+        </Card>
+      </div>
+    );
+  }
+
+  if (recoveryOpen) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-background px-4 py-8">
+        <Card className="w-full max-w-md border-border bg-card">
+          <CardHeader>
+            <CardTitle className="text-lg">Reset password</CardTitle>
+            <CardDescription>
+              {recoveryVerified ? "Recovery code verified. Choose a new password." : "Verify your username and one-time recovery code."}
+            </CardDescription>
+          </CardHeader>
+          <CardContent>
+            {recoveryVerified ? (
+              <form onSubmit={(event) => { void handleResetPassword(event); }} className="space-y-4">
+                <div className="space-y-1.5">
+                  <Label htmlFor="recovery-new-password">New password</Label>
+                  <Input
+                    id="recovery-new-password"
+                    type="password"
+                    autoComplete="new-password"
+                    value={recoveryPassword}
+                    onChange={(event) => { setRecoveryPassword(event.target.value); }}
+                    disabled={recoveryBusy}
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="recovery-confirm-password">Confirm new password</Label>
+                  <Input
+                    id="recovery-confirm-password"
+                    type="password"
+                    autoComplete="new-password"
+                    value={recoveryPasswordConfirm}
+                    onChange={(event) => { setRecoveryPasswordConfirm(event.target.value); }}
+                    disabled={recoveryBusy}
+                  />
+                </div>
+                {recoveryError === null ? null : <p className="text-xs font-medium text-destructive">{recoveryError}</p>}
+                <Button type="submit" className="w-full" disabled={recoveryBusy || !configured}>
+                  {recoveryBusy ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
+                  <span>Set new password</span>
+                </Button>
+              </form>
+            ) : (
+              <form onSubmit={(event) => { void handleVerifyRecovery(event); }} className="space-y-4">
+                <div className="space-y-1.5">
+                  <Label htmlFor="recovery-username">Username</Label>
+                  <Input
+                    id="recovery-username"
+                    autoComplete="username"
+                    value={recoveryUsername}
+                    onChange={(event) => { setRecoveryUsername(event.target.value); }}
+                    disabled={recoveryBusy}
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="recovery-code">Recovery code</Label>
+                  <Input
+                    id="recovery-code"
+                    autoComplete="one-time-code"
+                    placeholder="ATTEND-XXXX-XXXX-XXXX"
+                    value={recoveryCodeInput}
+                    onChange={(event) => { setRecoveryCodeInput(event.target.value); }}
+                    disabled={recoveryBusy}
+                  />
+                </div>
+                {recoveryError === null ? null : <p className="text-xs font-medium text-destructive">{recoveryError}</p>}
+                <Button type="submit" className="w-full" disabled={recoveryBusy || !configured}>
+                  {recoveryBusy ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
+                  <span>Verify recovery code</span>
+                </Button>
+              </form>
+            )}
+            <Button
+              type="button"
+              variant="link"
+              className="mt-3 w-full"
+              disabled={recoveryBusy}
+              onClick={() => {
+                setRecoveryOpen(false);
+                setRecoveryVerified(false);
+                setRecoveryError(null);
+                setRecoveryPassword("");
+                setRecoveryPasswordConfirm("");
+              }}
+            >
+              Back to sign in
             </Button>
           </CardContent>
         </Card>
@@ -382,6 +541,18 @@ function AuthPage(): ReactElement {
                   <Button type="submit" className="w-full" disabled={submitting || !configured}>
                     {submitting ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
                     <span>Sign in</span>
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="link"
+                    className="w-full text-xs"
+                    onClick={() => {
+                      setRecoveryUsername(usernameInput);
+                      setRecoveryError(null);
+                      setRecoveryOpen(true);
+                    }}
+                  >
+                    Forgot password? Use recovery code
                   </Button>
                 </form>
               </TabsContent>

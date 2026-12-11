@@ -29,7 +29,7 @@ import type {
   ClassInstance,
   SubjectWithTeachers,
 } from "@/lib/domain";
-import { ParsedCalendarResultSchema, getSubjectColorToken } from "@/lib/domain";
+import { getSubjectColorToken, normalizeParsedCalendar } from "@/lib/domain";
 import {
   addDays,
   daysBetween,
@@ -127,6 +127,34 @@ function isAuditLogData(value: unknown): value is AuditLogData {
   return value === null || typeof value === "object";
 }
 
+type CalendarEventDraft = {
+  readonly title: string;
+  readonly type: CalendarEventType;
+  readonly start_date: string;
+  readonly end_date: string;
+  readonly end_tbd: boolean;
+  readonly suppress_classes: boolean;
+  readonly scope: CalendarEventScope;
+  readonly subject_codes: string;
+  readonly start_time: string;
+  readonly end_time: string;
+};
+
+function blankEventDraft(date: string): CalendarEventDraft {
+  return {
+    title: "",
+    type: "event",
+    start_date: date,
+    end_date: "",
+    end_tbd: false,
+    suppress_classes: true,
+    scope: "full_period",
+    subject_codes: "",
+    start_time: "",
+    end_time: "",
+  };
+}
+
 function statusChipClass(status: AttendanceStatus): string {
   if (status === "present") {
     return "border-success/50 bg-success/20 text-success";
@@ -141,28 +169,29 @@ function statusChipClass(status: AttendanceStatus): string {
 }
 
 function CalendarPage(): ReactElement {
-  const { user } = useAuth();
+  const { user, profile } = useAuth();
   const today = getTodayKolkataDate();
   const [month, setMonth] = useState<string>(today.replace(/-\d{2}$/u, "-01"));
   const [selectedDate, setSelectedDate] = useState<string | null>(null);
   const [createOpen, setCreateOpen] = useState<boolean>(false);
+  const [editingEventId, setEditingEventId] = useState<string | null>(null);
   const [importing, setImporting] = useState<boolean>(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const navigate = useNavigate();
-  const [createDraft, setCreateDraft] = useState<{
-    readonly title: string;
-    readonly type: CalendarEventType;
-    readonly start_date: string;
-    readonly scope: CalendarEventScope;
-  }>({ title: "", type: "event", start_date: today, scope: "full_period" });
+  const [createDraft, setCreateDraft] = useState<CalendarEventDraft>(() => blankEventDraft(today));
   const [pendingEndDates, setPendingEndDates] = useState<Readonly<Record<string, string>>>({});
 
   const eventsQuery = useCalendarEventsQuery(user?.id);
   const instancesQuery = useClassInstancesQuery(user?.id);
   const subjectsQuery = useSubjectsQuery(user?.id);
-  const createEventMutation = useCreateCalendarEventMutation(user?.id);
-  const updateEventMutation = useUpdateCalendarEventMutation(user?.id);
-  const deleteEventMutation = useDeleteCalendarEventMutation(user?.id);
+  const schedule = {
+    userId: user?.id,
+    semStart: profile?.sem_start ?? null,
+    semEnd: profile?.sem_end ?? null,
+  };
+  const createEventMutation = useCreateCalendarEventMutation(user?.id, schedule);
+  const updateEventMutation = useUpdateCalendarEventMutation(user?.id, schedule);
+  const deleteEventMutation = useDeleteCalendarEventMutation(user?.id, schedule);
   const markAttendanceMutation = useMarkAttendanceMutation(user?.id);
 
   const events = eventsQuery.data ?? [];
@@ -208,28 +237,56 @@ function CalendarPage(): ReactElement {
     if (createDraft.title.trim().length === 0) {
       return;
     }
+    const subjectCodes = createDraft.subject_codes.split(",").map((code) => code.trim()).filter((code) => code.length > 0);
+    const hasTimeRange = createDraft.start_time.length > 0 && createDraft.end_time.length > 0;
     const input: CalendarEventMutationInput = {
       type: createDraft.type,
       title: createDraft.title.trim(),
       start_date: createDraft.start_date,
-      end_date: null,
-      end_tbd: false,
-      suppress_classes: true,
+      end_date: createDraft.scope === "full_period" && !createDraft.end_tbd && createDraft.end_date.length > 0 ? createDraft.end_date : null,
+      end_tbd: createDraft.scope === "full_period" && createDraft.end_tbd,
+      suppress_classes: createDraft.suppress_classes,
       scope: createDraft.scope,
-      scope_target: null,
+      scope_target: createDraft.scope === "single_slot" ? {
+        date: createDraft.start_date,
+        ...(subjectCodes.length > 0 ? { subject_codes: subjectCodes } : {}),
+        ...(hasTimeRange ? { start_time: createDraft.start_time, end_time: createDraft.end_time } : {}),
+      } : null,
     };
     try {
       const ownerId = user?.id ?? "";
       if (ownerId.length === 0) {
         return;
       }
-        await createEventMutation.mutateAsync(input);
-        setCreateDraft({ title: "", type: "event", start_date: today, scope: "full_period" });
+        if (editingEventId === null) {
+          await createEventMutation.mutateAsync(input);
+        } else {
+          await updateEventMutation.mutateAsync({ eventId: editingEventId, input });
+        }
+        setCreateDraft(blankEventDraft(today));
+        setEditingEventId(null);
         setCreateOpen(false);
-        toast.success("Event created");
+        toast.success(editingEventId === null ? "Event created" : "Event updated");
     } catch (error) {
       toast.error(formatError(error instanceof Error ? error : { message: String(error) }));
     }
+  };
+
+  const handleEditEvent = (event: CalendarEvent): void => {
+    setEditingEventId(event.id);
+    setCreateDraft({
+      title: event.title,
+      type: event.type,
+      start_date: event.start_date,
+      end_date: event.end_date ?? "",
+      end_tbd: event.end_tbd,
+      suppress_classes: event.suppress_classes,
+      scope: event.scope,
+      subject_codes: event.scope_target?.subject_codes?.join(", ") ?? "",
+      start_time: event.scope_target?.start_time?.slice(0, 5) ?? "",
+      end_time: event.scope_target?.end_time?.slice(0, 5) ?? "",
+    });
+    setCreateOpen(true);
   };
 
   const handleMarkExamEnded = async (event: CalendarEvent, endDate: string): Promise<void> => {
@@ -275,7 +332,7 @@ function CalendarPage(): ReactElement {
         body: { pdf_base64: base64 },
       });
       if (response.error !== null) { throw new Error(response.error.message); }
-      const parsed = ParsedCalendarResultSchema.parse(response.data);
+      const parsed = normalizeParsedCalendar(response.data);
       setOcrDraft({ kind: "calendar", parsed, base64 });
       await navigate({ to: "/calendar-import" });
     } catch (error) {
@@ -313,6 +370,7 @@ function CalendarPage(): ReactElement {
           if (file !== undefined) {
             void handleImportCalendar(file);
           }
+          eventTarget.currentTarget.value = "";
         }}
       />
       <div>
@@ -336,7 +394,7 @@ function CalendarPage(): ReactElement {
                   <div className="flex-1">
                     <p className="text-xs">{exam.title}</p>
                     <p className="text-[10px] text-muted-foreground">
-                      Started {formatShortDate(exam.start_date)} Ãƒâ€šÃ‚Â· {daysActive} days ago
+                      Started {formatShortDate(exam.start_date)} · {daysActive} days ago
                     </p>
                   </div>
                   <div className="flex items-center gap-2">
@@ -366,7 +424,11 @@ function CalendarPage(): ReactElement {
 
       <div className="flex items-center justify-between">
         <div className="flex items-center gap-2">
-          <Button type="button" size="sm" onClick={() => { setCreateOpen(true); }}>
+          <Button type="button" size="sm" onClick={() => {
+            setEditingEventId(null);
+            setCreateDraft(blankEventDraft(selectedDate ?? today));
+            setCreateOpen(true);
+          }}>
             Add event
           </Button>
           <Button
@@ -438,7 +500,7 @@ function CalendarPage(): ReactElement {
                 ) : null}
                 {eventsForDate.length > 0 && classesForDate.length === 0 ? (
                   <span className="h-1.5 w-1.5 rounded-full bg-border text-[10px] leading-none flex items-center justify-center text-muted-foreground">
-                    Ãƒâ€šÃ‚Â·
+                    ·
                   </span>
                 ) : null}
               </div>
@@ -480,7 +542,7 @@ function CalendarPage(): ReactElement {
                       <span className="flex-1 text-xs">{subject?.name ?? "Subject"}</span>
                       <span className="text-xs text-muted-foreground">{instance.location}</span>
                       <span className="text-xs text-muted-foreground">
-                        {instance.teachers.join(", ") || "ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â"}
+                        {instance.teachers.join(", ") || "—"}
                       </span>
                       <span className={cn("text-xs border rounded-full px-2 py-0.5", statusChipClass(instance.status))}>
                         {instance.status}
@@ -519,17 +581,13 @@ function CalendarPage(): ReactElement {
                       <p className="text-sm">{event.title}</p>
                       <p className="text-xs text-muted-foreground">
                         {event.type}
-                        {event.end_date === null ? "" : ` Ãƒâ€šÃ‚Â· ${formatShortDate(event.end_date)}`}
+                        {event.end_date === null ? "" : ` · ${formatShortDate(event.end_date)}`}
                       </p>
                     </div>
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="destructive"
-                      onClick={() => { void handleDeleteEvent(event); }}
-                    >
-                      Delete
-                    </Button>
+                    <div className="flex gap-1">
+                      <Button type="button" size="sm" variant="outline" onClick={() => { handleEditEvent(event); }}>Edit</Button>
+                      <Button type="button" size="sm" variant="destructive" onClick={() => { void handleDeleteEvent(event); }}>Delete</Button>
+                    </div>
                   </div>
                 ))
               )}
@@ -541,7 +599,7 @@ function CalendarPage(): ReactElement {
       {createOpen && (
         <Card className="mt-4">
           <CardHeader>
-            <CardTitle>Add calendar event</CardTitle>
+            <CardTitle>{editingEventId === null ? "Add calendar event" : "Edit calendar event"}</CardTitle>
           </CardHeader>
           <CardContent className="space-y-3">
             <div className="grid grid-cols-2 gap-3">
@@ -610,17 +668,37 @@ function CalendarPage(): ReactElement {
                 </Select>
               </div>
             </div>
+            {createDraft.scope === "full_period" ? (
+              <div className="grid grid-cols-2 gap-3">
+                <div className="flex flex-col gap-1">
+                  <Label htmlFor="event-end-date">End date (optional)</Label>
+                  <Input id="event-end-date" type="date" value={createDraft.end_date} disabled={createDraft.end_tbd} onChange={(eventTarget) => { setCreateDraft({ ...createDraft, end_date: eventTarget.currentTarget.value }); }} />
+                </div>
+                <label className="flex items-end gap-2 pb-2 text-xs"><input type="checkbox" checked={createDraft.end_tbd} onChange={(eventTarget) => { setCreateDraft({ ...createDraft, end_tbd: eventTarget.currentTarget.checked }); }} />End date to be decided</label>
+              </div>
+            ) : null}
+            {createDraft.scope === "single_slot" ? (
+              <div className="space-y-3">
+                <div className="flex flex-col gap-1"><Label htmlFor="event-subjects">Subject codes (comma-separated)</Label><Input id="event-subjects" value={createDraft.subject_codes} onChange={(eventTarget) => { setCreateDraft({ ...createDraft, subject_codes: eventTarget.currentTarget.value }); }} /></div>
+                <div className="grid grid-cols-2 gap-3">
+                  <div className="flex flex-col gap-1"><Label htmlFor="event-start-time">Start time</Label><Input id="event-start-time" type="time" value={createDraft.start_time} onChange={(eventTarget) => { setCreateDraft({ ...createDraft, start_time: eventTarget.currentTarget.value }); }} /></div>
+                  <div className="flex flex-col gap-1"><Label htmlFor="event-end-time">End time</Label><Input id="event-end-time" type="time" value={createDraft.end_time} onChange={(eventTarget) => { setCreateDraft({ ...createDraft, end_time: eventTarget.currentTarget.value }); }} /></div>
+                </div>
+                <p className="text-[11px] text-muted-foreground">Provide subject codes, a time range, or both.</p>
+              </div>
+            ) : null}
+            <label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={createDraft.suppress_classes} onChange={(eventTarget) => { setCreateDraft({ ...createDraft, suppress_classes: eventTarget.currentTarget.checked }); }} />Suppress matching classes</label>
             <div className="flex items-end gap-2">
-              <Button type="button" variant="outline" size="sm" onClick={() => { setCreateOpen(false); }}>
+              <Button type="button" variant="outline" size="sm" onClick={() => { setCreateOpen(false); setEditingEventId(null); }}>
                 Cancel
               </Button>
               <Button
                 type="button"
                 size="sm"
-                disabled={createEventMutation.isPending || createDraft.title.trim().length === 0}
+                disabled={createEventMutation.isPending || updateEventMutation.isPending || createDraft.title.trim().length === 0}
                 onClick={() => { void handleCreateEvent(); }}
               >
-                Create
+                {editingEventId === null ? "Create" : "Save changes"}
               </Button>
             </div>
           </CardContent>

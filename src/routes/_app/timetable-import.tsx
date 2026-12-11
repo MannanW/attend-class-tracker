@@ -10,7 +10,7 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useAuth } from "@/lib/auth-context";
 import type { ParsedTimetableResult, SubjectType } from "@/lib/domain";
-import { ParsedTimetableResultSchema } from "@/lib/domain";
+import { normalizeParsedTimetable } from "@/lib/domain";
 import { getMondayOfWeek, normalizeTimeString } from "@/lib/kolkata-date";
 import { clearOcrDraft, getOcrDraft, setOcrDraft } from "@/lib/ocr-draft";
 import { getSupabaseBrowserClient } from "@/lib/supabase/client";
@@ -97,7 +97,7 @@ function TimetableImportPage(): ReactElement {
         body: { image_base64: draft.base64 },
       });
       if (response.error !== null) { throw new Error(response.error.message); }
-      const parsed = ParsedTimetableResultSchema.parse(response.data);
+      const parsed = normalizeParsedTimetable(response.data);
       const next = { kind: "timetable", parsed, base64: draft.base64 } as const;
       setOcrDraft(next);
       setDraft(next);

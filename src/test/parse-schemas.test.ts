@@ -200,6 +200,20 @@ describe("parse-timetable merged multi-period & recurrence", () => {
 });
 
 describe("parse-calendar-pdf scope_target validation", () => {
+  it("preserves suppress_classes=false for an open-ended exam", () => {
+    const result = normalizeParsedCalendar({ events: [{
+      type: "exam",
+      title: "Open exam",
+      start_date: "2026-09-01",
+      end_date: null,
+      end_tbd: true,
+      suppress_classes: false,
+      scope: "full_period",
+      scope_target: null,
+    }] });
+    expect(result.events[0]?.suppress_classes).toBe(false);
+  });
+
   it("syncs single_day scope_target.date to start_date", () => {
     const input: z.input<typeof ParsedCalendarResultSchema> = {
       events: [
@@ -272,7 +286,7 @@ describe("parse-calendar-pdf scope_target validation", () => {
       ],
     };
     const result = normalizeParsedCalendar(input);
-    expect(result.events[0]?.end_tbd).toBe(true);
+    expect(result.events[0]?.end_tbd).toBe(false);
     expect(result.events[0]?.end_date).toBeNull();
     expect(result.events[0]?.suppress_classes).toBe(true);
   });

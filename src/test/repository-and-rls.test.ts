@@ -6,8 +6,10 @@ import type { z } from "zod";
 
 import type { AttendBackend } from "@/lib/attend-repository";
 import {
+  changeSectionWithBaselines,
   deleteTimetableRuleAndCleanup,
   syncWindowInstances,
+  undoAuditEntry,
   updateTimetableRuleAndSync,
 } from "@/lib/attend-repository";
 import type {
@@ -79,7 +81,7 @@ class RlsInMemoryDatabase {
             threshold: 75,
             danger_margin: 2,
             onboarding_completed: true,
-            tracking_start_date: null,
+            tracking_start_date: input.tracking_start_date ?? input.sem_start,
           };
           this.profiles.set(authUserId, profile);
           return profile;
@@ -306,6 +308,21 @@ class RlsInMemoryDatabase {
             throw new Error("RLS violation: class instance not accessible");
           }
           const updated: ClassInstance = { ...existing, status };
+          this.instances.set(instanceId, updated);
+          return updated;
+        }),
+      updatePendingInstance: (
+        userId: string,
+        instanceId: string,
+        input: NewClassInstance,
+      ): Promise<ClassInstance> =>
+        toPromise(() => {
+          assertOwner(userId);
+          const existing = this.instances.get(instanceId);
+          if (existing === undefined || existing.user_id !== authUserId || existing.status !== "pending") {
+            throw new Error("RLS violation: pending class instance not accessible");
+          }
+          const updated: ClassInstance = { id: instanceId, ...input };
           this.instances.set(instanceId, updated);
           return updated;
         }),
@@ -617,6 +634,206 @@ describe("Window generation idempotency, rule edit/delete, and RLS isolation", (
     expect(migrationSql).toContain("revoke all on table public.recovery_codes from anon, authenticated");
     expect(migrationSql).not.toContain("on public.recovery_codes\n  for select");
     expect(migrationSql).toContain("unique (user_id, rule_id, date)");
+  });
+
+  it("applies exceptions without replacing past pending instance rows", async () => {
+    const db = new RlsInMemoryDatabase();
+    const userA = db.asUser(USER_A);
+    const subject = await userA.createSubject(USER_A, {
+      code: "CS303",
+      name: "Computer Networks",
+      type: "theory",
+      is_mandatory: true,
+      counts_as: 1,
+      color: "sky",
+      teachers: ["Dr. Rao"],
+    });
+    const rule = await userA.insertTimetableRule(USER_A, {
+      subject_id: subject.id,
+      day_of_week: 2,
+      start_time: "09:00:00",
+      end_time: "10:00:00",
+      location: "Room 101",
+      teachers: ["Dr. Rao"],
+      recurrence: "every_week",
+      anchor_week_start: "2026-08-31",
+      valid_from: "2026-08-31",
+      valid_to: null,
+    });
+    await syncWindowInstances(userA, {
+      userId: USER_A,
+      semStart: "2026-08-31",
+      semEnd: null,
+      todayKolkata: "2026-09-01",
+    });
+    const initial = await userA.listClassInstances(USER_A);
+    const past = initial.find((item) => item.date === "2026-09-01");
+    const future = initial.find((item) => item.date === "2026-09-08");
+    expect(past).toBeDefined();
+    expect(future).toBeDefined();
+    if (past === undefined || future === undefined) {
+      return;
+    }
+    await userA.createException(USER_A, {
+      date: past.date,
+      rule_id: rule.id,
+      action: "move",
+      payload: { date: "2026-09-03", start_time: "11:00:00", end_time: "12:00:00" },
+      note: null,
+      source: "manual",
+    });
+    const roomException = await userA.createException(USER_A, {
+      date: future.date,
+      rule_id: rule.id,
+      action: "room_change",
+      payload: { location: "Room 404" },
+      note: null,
+      source: "manual",
+    });
+    const teacherException = await userA.createException(USER_A, {
+      date: future.date,
+      rule_id: rule.id,
+      action: "teacher_change",
+      payload: { teachers: ["Dr. Menon"] },
+      note: null,
+      source: "manual",
+    });
+    await syncWindowInstances(userA, {
+      userId: USER_A,
+      semStart: "2026-08-31",
+      semEnd: null,
+      todayKolkata: "2026-09-01",
+      nowParts: { date: "2026-09-02", time: "10:00:00" },
+    });
+    const updated = await userA.listClassInstances(USER_A);
+    expect(updated).toHaveLength(2);
+    expect(updated.find((item) => item.id === past.id)).toMatchObject({
+      date: "2026-09-03",
+      start_time: "11:00:00",
+      end_time: "12:00:00",
+      status: "pending",
+      source: "moved",
+    });
+    expect(updated.find((item) => item.date === future.date)).toMatchObject({
+      date: "2026-09-08",
+      location: "Room 404",
+      teachers: ["Dr. Menon"],
+      status: "pending",
+    });
+
+    await userA.deleteException(USER_A, roomException.id);
+    await userA.deleteException(USER_A, teacherException.id);
+    await syncWindowInstances(userA, {
+      userId: USER_A,
+      semStart: "2026-08-31",
+      semEnd: null,
+      todayKolkata: "2026-09-01",
+      nowParts: { date: "2026-09-02", time: "10:00:00" },
+    });
+    expect((await userA.listClassInstances(USER_A)).find((item) => item.date === future.date)).toMatchObject({
+      location: "Room 101",
+      teachers: ["Dr. Rao"],
+    });
+  });
+
+  it("pre-fills section-change baselines only from tracked classes before the new start", async () => {
+    const db = new RlsInMemoryDatabase();
+    const userA = db.asUser(USER_A);
+    await userA.saveOnboarding(USER_A, "student", {
+      program: "B.Tech",
+      semester: 3,
+      section: "A",
+      sem_start: "2026-08-31",
+      sem_end: null,
+      tracking_start_date: "2026-08-31",
+    });
+    const subject = await userA.createSubject(USER_A, {
+      code: "CS304",
+      name: "Software Engineering",
+      type: "theory",
+      is_mandatory: true,
+      counts_as: 1,
+      color: "sky",
+      teachers: [],
+      baseline_held: 2,
+      baseline_attended: 1,
+    });
+    const rule = await userA.insertTimetableRule(USER_A, {
+      subject_id: subject.id,
+      day_of_week: 2,
+      start_time: "09:00:00",
+      end_time: "10:00:00",
+      location: "Room 101",
+      teachers: [],
+      recurrence: "every_week",
+      anchor_week_start: "2026-08-31",
+      valid_from: "2026-08-31",
+      valid_to: null,
+    });
+    await syncWindowInstances(userA, {
+      userId: USER_A,
+      semStart: "2026-08-31",
+      semEnd: null,
+      todayKolkata: "2026-09-01",
+    });
+    const instances = await userA.listClassInstances(USER_A);
+    const before = instances.find((item) => item.date === "2026-09-01");
+    const onStart = instances.find((item) => item.date === "2026-09-08");
+    if (before === undefined || onStart === undefined) { throw new Error("Expected generated classes"); }
+    await userA.updateInstanceStatus(USER_A, before.id, "present");
+    await userA.updateInstanceStatus(USER_A, onStart.id, "absent");
+    await userA.upsertInstancesIgnoreDuplicates([{
+      user_id: USER_A,
+      rule_id: rule.id,
+      subject_id: subject.id,
+      date: "2026-08-25",
+      start_time: "09:00:00",
+      end_time: "10:00:00",
+      location: "Room 101",
+      teachers: [],
+      status: "present",
+      source: "rule",
+    }]);
+
+    const profile = await changeSectionWithBaselines(userA, {
+      userId: USER_A,
+      username: "student",
+      section: "B",
+      trackingStartDate: "2026-09-08",
+    });
+    const updated = (await userA.listSubjectsWithTeachers(USER_A))[0];
+    expect(profile).toMatchObject({ section: "B", tracking_start_date: "2026-09-08" });
+    expect(updated).toMatchObject({ baseline_held: 3, baseline_attended: 2 });
+    expect((await userA.listAuditLog(USER_A)).some((entry) => entry.entity === "profiles")).toBe(true);
+  });
+
+  it("writes audit entries and undoes a calendar update", async () => {
+    const db = new RlsInMemoryDatabase();
+    const userA = db.asUser(USER_A);
+    const original: CalendarEventMutationInput = {
+      type: "exam",
+      title: "Mid semester",
+      start_date: "2026-09-01",
+      end_date: "2026-09-03",
+      end_tbd: false,
+      suppress_classes: true,
+      scope: "full_period",
+      scope_target: null,
+    };
+    const event = await userA.createCalendarEvent(USER_A, original);
+    await userA.updateCalendarEvent(USER_A, event.id, { ...original, title: "Mid semester revised" });
+    await userA.writeAuditLog(USER_A, "calendar_events", event.id, {
+      ...original,
+      scope_target: null,
+    }, {
+      ...original,
+      title: "Mid semester revised",
+      scope_target: null,
+    }, "manual");
+    const entry = (await userA.listAuditLog(USER_A))[0];
+    if (entry === undefined) { throw new Error("Expected audit entry"); }
+    await undoAuditEntry(userA, USER_A, entry);
+    expect((await userA.listCalendarEvents(USER_A))[0]?.title).toBe("Mid semester");
   });
 });
 

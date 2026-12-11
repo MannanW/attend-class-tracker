@@ -11,7 +11,7 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useAuth } from "@/lib/auth-context";
 import type { CalendarEventMutationInput, CalendarEventScope, CalendarEventScopeTarget, CalendarEventType, ParsedCalendarResult } from "@/lib/domain";
-import { ParsedCalendarResultSchema } from "@/lib/domain";
+import { normalizeParsedCalendar } from "@/lib/domain";
 import { clearOcrDraft, getOcrDraft, setOcrDraft } from "@/lib/ocr-draft";
 import { getSupabaseBrowserClient } from "@/lib/supabase/client";
 import { getRequiredBackend, useCreateCalendarEventMutation } from "@/lib/use-attend-data";
@@ -109,7 +109,7 @@ function CalendarImportPage(): ReactElement {
         body: { pdf_base64: draft.base64 },
       });
       if (response.error !== null) { throw new Error(response.error.message); }
-      const parsed = ParsedCalendarResultSchema.parse(response.data);
+      const parsed = normalizeParsedCalendar(response.data);
       const next = { kind: "calendar", parsed, base64: draft.base64 } as const;
       setOcrDraft(next);
       setDraft(next);

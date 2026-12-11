@@ -2153,8 +2153,8 @@ export const ParsedTimetableSlotSchema = z.object({
   end_time: TimeStringSchema,
   subject_code: z.string().min(1),
   subject_name: z.string().min(1),
-  location: z.string().min(1),
-  teachers: z.array(z.string()).min(1),
+  location: z.string().default(""),
+  teachers: z.array(z.string()).default([]),
   recurrence: z.enum(["every_week", "alternate"]).default("every_week"),
   anchor_week_start: DateOnlyStringSchema.nullable().default(null),
   merged_periods: z.number().int().min(1).default(1),
@@ -2165,7 +2165,7 @@ export const ParsedTimetableSubjectSchema = z.object({
   code: z.string().min(1),
   name: z.string().min(1),
   type: SubjectTypeSchema,
-  teachers: z.array(z.string()).min(1),
+  teachers: z.array(z.string()).default([]),
   counts_as: z.number().int().min(1).default(1),
 });
 export type ParsedTimetableSubject = z.infer<typeof ParsedTimetableSubjectSchema>;
@@ -2255,14 +2255,19 @@ export function normalizeParsedTimetable(input: z.input<typeof ParsedTimetableRe
 export function normalizeParsedCalendar(input: z.input<typeof ParsedCalendarResultSchema>): ParsedCalendarResult {
   const parsed = ParsedCalendarResultSchema.parse(input);
   const normalized = parsed.events.map((event) => {
-    // end_tbd exams run until explicitly ended: end_date null, suppress_classes true.
-    let next = event;
-    if (next.type === "exam" && next.end_tbd) {
-      next = { ...next, end_date: null, end_tbd: true, suppress_classes: true };
+    if (event.title.trim().length === 0) {
+      throw new Error("Calendar event title is required.");
     }
-    // scope_target is normalized per scope: single_day syncs date to start_date;
-    // single_slot requires subject_codes or a valid time range; full_period
-    // allows null or an object.
+    if (event.end_date !== null && event.end_date < event.start_date) {
+      throw new Error("Calendar event end date cannot precede its start date.");
+    }
+    let next = event;
+    if (next.end_tbd) {
+      next = { ...next, end_date: null };
+    }
+    if (next.scope !== "full_period") {
+      next = { ...next, end_date: null, end_tbd: false };
+    }
     let scopeTarget: CalendarEventScopeTarget | null = null;
     if (next.scope === "single_day") {
       scopeTarget = { date: next.start_date };
@@ -2271,20 +2276,38 @@ export function normalizeParsedCalendar(input: z.input<typeof ParsedCalendarResu
       if (!parsedTarget.success) {
         throw new Error("single_slot calendar event needs subject_codes or a valid start_time/end_time in scope_target.");
       }
-      const hasSubjects = parsedTarget.data.subject_codes !== undefined && parsedTarget.data.subject_codes.length > 0;
+      const subjectCodes = parsedTarget.data.subject_codes?.map((code) => code.trim()).filter((code) => code.length > 0) ?? [];
+      const hasSubjects = subjectCodes.length > 0;
+      const startTime = parsedTarget.data.start_time;
+      const endTime = parsedTarget.data.end_time;
+      if ((startTime === undefined) !== (endTime === undefined)) {
+        throw new Error("single_slot calendar event time ranges need both start_time and end_time.");
+      }
       const hasTime =
-        parsedTarget.data.start_time !== undefined &&
-        parsedTarget.data.end_time !== undefined &&
-        parsedTarget.data.end_time > parsedTarget.data.start_time;
+        startTime !== undefined &&
+        endTime !== undefined &&
+        endTime > startTime;
+      if (startTime !== undefined && endTime !== undefined && !hasTime) {
+        throw new Error("single_slot calendar event end_time must be after start_time.");
+      }
       if (!hasSubjects && !hasTime) {
         throw new Error("single_slot calendar event needs subject_codes or a valid start_time/end_time in scope_target.");
       }
       scopeTarget = {
-        ...parsedTarget.data,
-        date: parsedTarget.data.date ?? next.start_date,
+        date: next.start_date,
+        ...(hasSubjects ? { subject_codes: subjectCodes } : {}),
+        ...(hasTime ? { start_time: startTime, end_time: endTime } : {}),
       };
     }
-    return { ...next, scope_target: scopeTarget };
+    return { ...next, title: next.title.trim(), scope_target: scopeTarget };
   });
   return { ...parsed, events: normalized };
+}
+
+export function normalizeCalendarEventInput(input: CalendarEventMutationInput): CalendarEventMutationInput {
+  const event = normalizeParsedCalendar({ events: [input] }).events[0];
+  if (event === undefined) {
+    throw new Error("Calendar event is required.");
+  }
+  return event;
 }

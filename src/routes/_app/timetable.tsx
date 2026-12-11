@@ -14,6 +14,8 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
+import { ScheduleExceptions } from "@/components/schedule-exceptions";
+import { ImageCropDialog } from "@/components/image-crop-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
@@ -38,13 +40,14 @@ import {
 import { useAuth } from "@/lib/auth-context";
 import { getSupabaseBrowserClient } from "@/lib/supabase/client";
 import { validateImageFile, downscaleImageFile } from "@/lib/image-utils";
+import type { ImageCrop } from "@/lib/image-utils";
 import { setOcrDraft } from "@/lib/ocr-draft";
 import type {
   RecurrenceType,
   SubjectWithTeachers,
   TimetableRule,
 } from "@/lib/domain";
-import { ParsedTimetableResultSchema, getSubjectColorToken } from "@/lib/domain";
+import { getSubjectColorToken, normalizeParsedTimetable } from "@/lib/domain";
 import {
   formatShortDate,
   formatTimeInput,
@@ -54,6 +57,7 @@ import {
   getTodayKolkataDate,
 } from "@/lib/kolkata-date";
 import {
+  useChangeSectionMutation,
   useCreateTimetableRuleMutation,
   useDeleteTimetableRuleMutation,
   useSubjectsQuery,
@@ -76,7 +80,7 @@ function parseTeacherList(raw: string): Array<string> {
 }
 
 function TimetablePage(): ReactElement {
-  const { user, profile } = useAuth();
+  const { user, profile, setProfileState } = useAuth();
   const subjectsQuery = useSubjectsQuery(user?.id);
   const rulesQuery = useTimetableRulesQuery(user?.id);
 
@@ -94,9 +98,11 @@ function TimetablePage(): ReactElement {
     semEnd,
   });
   const deleteRuleMutation = useDeleteTimetableRuleMutation(user?.id);
+  const changeSectionMutation = useChangeSectionMutation(user?.id, profile?.username);
 
   const [dialogOpen, setDialogOpen] = useState<boolean>(false);
   const [importing, setImporting] = useState<boolean>(false);
+  const [cropFile, setCropFile] = useState<File | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const navigate = useNavigate();
   const [editingRule, setEditingRule] = useState<TimetableRule | null>(null);
@@ -116,6 +122,10 @@ function TimetablePage(): ReactElement {
   const [validFrom, setValidFrom] = useState<string>(() => semStart);
   const [validTo, setValidTo] = useState<string>(() => semEnd ?? "");
   const [formError, setFormError] = useState<string | null>(null);
+  const [sectionDialogOpen, setSectionDialogOpen] = useState(false);
+  const [nextSection, setNextSection] = useState("");
+  const [trackingStartDate, setTrackingStartDate] = useState(getTodayKolkataDate());
+  const [sectionError, setSectionError] = useState<string | null>(null);
 
   const subjects = subjectsQuery.data ?? [];
   const rules = rulesQuery.data ?? [];
@@ -200,7 +210,7 @@ function TimetablePage(): ReactElement {
     }
     const parsedWeekday = Number(dayOfWeek);
     if (!Number.isInteger(parsedWeekday) || parsedWeekday < 1 || parsedWeekday > 5) {
-      setFormError("Weekday must be MondayÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã¢â‚¬Å“Friday.");
+      setFormError("Weekday must be Monday–Friday.");
       return;
     }
     if (startTime.length === 0 || endTime.length === 0) {
@@ -258,18 +268,18 @@ function TimetablePage(): ReactElement {
     }
   };
 
-  const handleImportTimetable = async (file: File): Promise<void> => {
+  const handleImportTimetable = async (file: File, crop?: ImageCrop): Promise<void> => {
     setImporting(true);
     try {
       validateImageFile(file);
       const client = getSupabaseBrowserClient();
       if (client === null) { throw new Error("Supabase is not configured."); }
-      const base64 = await downscaleImageFile(file);
+      const base64 = await downscaleImageFile(file, crop);
       const response = await client.functions.invoke("parse-timetable", {
         body: { image_base64: base64 },
       });
       if (response.error !== null) { throw new Error(response.error.message); }
-      const parsed = ParsedTimetableResultSchema.parse(response.data);
+      const parsed = normalizeParsedTimetable(response.data);
       setOcrDraft({ kind: "timetable", parsed, base64 });
       await navigate({ to: "/timetable-import" });
     } catch (error) {
@@ -283,6 +293,30 @@ function TimetablePage(): ReactElement {
   const selectedSubjectTeachers = subjectById.get(subjectId)?.teachers ?? [];
   const saving = createRuleMutation.isPending || updateRuleMutation.isPending;
 
+  const saveSectionChange = async (): Promise<void> => {
+    const previousStart = profile?.tracking_start_date ?? semStart;
+    if (nextSection.trim().length === 0) {
+      setSectionError("Enter your new section.");
+      return;
+    }
+    if (trackingStartDate < previousStart || trackingStartDate < semStart || (semEnd !== null && trackingStartDate > semEnd)) {
+      setSectionError("Choose a tracking date within this semester and after the previous tracking start.");
+      return;
+    }
+    setSectionError(null);
+    try {
+      const saved = await changeSectionMutation.mutateAsync({
+        section: nextSection.trim(),
+        trackingStartDate,
+      });
+      setProfileState(saved);
+      setSectionDialogOpen(false);
+      toast.success("Section updated. Review and replace the timetable rules for your new section.");
+    } catch (error) {
+      setSectionError(error instanceof Error ? error.message : "Could not change section.");
+    }
+  };
+
   return (
     <div className="space-y-4">
       <input
@@ -293,15 +327,32 @@ function TimetablePage(): ReactElement {
         onChange={(eventTarget) => {
           const file = eventTarget.currentTarget.files?.[0];
           if (file !== undefined) {
-            void handleImportTimetable(file);
+            try {
+              validateImageFile(file);
+              setCropFile(file);
+            } catch (error) {
+              toast.error(error instanceof Error ? error.message : "Could not read image.");
+            }
           }
+          eventTarget.currentTarget.value = "";
         }}
       />
+      {cropFile === null ? null : (
+        <ImageCropDialog
+          file={cropFile}
+          onCancel={() => { setCropFile(null); }}
+          onConfirm={(crop) => {
+            const file = cropFile;
+            setCropFile(null);
+            void handleImportTimetable(file, crop);
+          }}
+        />
+      )}
       <div className="flex items-center justify-between">
         <div>
           <h1 className="text-lg font-semibold tracking-tight text-foreground">Timetable</h1>
           <p className="text-xs text-muted-foreground">
-            MondayÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã¢â‚¬Å“Friday weekly rules with alternate-week and validity ranges.
+            Monday–Friday weekly rules with alternate-week and validity ranges.
           </p>
         </div>
         <Button
@@ -326,6 +377,21 @@ function TimetablePage(): ReactElement {
         </Button>
       </div>
 
+      <Card className="bg-card">
+        <CardContent className="flex items-center justify-between gap-3 p-3">
+          <div>
+            <p className="text-sm font-medium">Section {profile?.section ?? "—"}</p>
+            <p className="text-xs text-muted-foreground">Changing sections saves current totals as baselines.</p>
+          </div>
+          <Button type="button" size="sm" variant="outline" onClick={() => {
+            setNextSection(profile?.section ?? "");
+            setTrackingStartDate(getTodayKolkataDate());
+            setSectionError(null);
+            setSectionDialogOpen(true);
+          }}>Change section</Button>
+        </CardContent>
+      </Card>
+
       {subjects.length === 0 ? (
         <Card className="bg-card">
           <CardContent className="space-y-2 p-6 text-center">
@@ -341,7 +407,7 @@ function TimetablePage(): ReactElement {
       ) : rulesQuery.isLoading ? (
         <Card className="bg-card">
           <CardContent className="p-4 text-xs text-muted-foreground">
-            Loading timetable rulesÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¦
+            Loading timetable rules…
           </CardContent>
         </Card>
       ) : (
@@ -396,7 +462,7 @@ function TimetablePage(): ReactElement {
                               <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
                                 <span className="flex items-center gap-1">
                                   <Clock className="h-3 w-3" />
-                                  {formatTimeLabel(rule.start_time)} ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã¢â‚¬Å“{" "}
+                                  {formatTimeLabel(rule.start_time)} –{" "}
                                   {formatTimeLabel(rule.end_time)}
                                 </span>
                                 {rule.location.length > 0 ? (
@@ -416,9 +482,9 @@ function TimetablePage(): ReactElement {
                                 Valid {formatShortDate(rule.valid_from)}
                                 {rule.valid_to === null
                                   ? " onward"
-                                  : ` ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ ${formatShortDate(rule.valid_to)}`}
+                                  : ` → ${formatShortDate(rule.valid_to)}`}
                                 {rule.recurrence === "alternate"
-                                  ? ` ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â· Anchor Mon ${rule.anchor_week_start}`
+                                  ? ` · Anchor Mon ${rule.anchor_week_start}`
                                   : ""}
                               </p>
                             </div>
@@ -460,6 +526,10 @@ function TimetablePage(): ReactElement {
         </div>
       )}
 
+      {subjects.length === 0 ? null : (
+        <ScheduleExceptions userId={user?.id} semStart={semStart} semEnd={semEnd} />
+      )}
+
       <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
         <DialogContent className="max-h-[90vh] max-w-md overflow-y-auto border-border bg-card">
           <DialogHeader>
@@ -485,7 +555,7 @@ function TimetablePage(): ReactElement {
                 <SelectContent>
                   {subjects.map((subject) => (
                     <SelectItem key={subject.id} value={subject.id}>
-                      {subject.code} ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â {subject.name}
+                      {subject.code} — {subject.name}
                     </SelectItem>
                   ))}
                 </SelectContent>
@@ -658,10 +728,36 @@ function TimetablePage(): ReactElement {
                 Cancel
               </Button>
               <Button type="submit" disabled={saving}>
-                {saving ? "SavingÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¦" : editingRule === null ? "Add rule" : "Save changes"}
+                {saving ? "Saving…" : editingRule === null ? "Add rule" : "Save changes"}
               </Button>
             </DialogFooter>
           </form>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={sectionDialogOpen} onOpenChange={setSectionDialogOpen}>
+        <DialogContent className="border-border bg-card">
+          <DialogHeader>
+            <DialogTitle>Change section mid-semester?</DialogTitle>
+            <DialogDescription>
+              Current subject totals become baselines before the new tracking date. Then update the timetable below for your new section.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-3">
+            <div className="space-y-1.5">
+              <Label htmlFor="new-section">New section</Label>
+              <Input id="new-section" value={nextSection} onChange={(event) => { setNextSection(event.target.value); }} />
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="section-tracking-start">Start tracking new section from</Label>
+              <Input id="section-tracking-start" type="date" value={trackingStartDate} onChange={(event) => { setTrackingStartDate(event.target.value); }} />
+            </div>
+            {sectionError === null ? null : <p className="text-xs text-destructive">{sectionError}</p>}
+          </div>
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={() => { setSectionDialogOpen(false); }}>Cancel</Button>
+            <Button type="button" disabled={changeSectionMutation.isPending} onClick={() => { void saveSectionChange(); }}>Save and update timetable</Button>
+          </DialogFooter>
         </DialogContent>
       </Dialog>
 

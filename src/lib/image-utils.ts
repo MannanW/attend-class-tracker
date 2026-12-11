@@ -3,6 +3,13 @@ export const MAX_PDF_MB = 10;
 export const MAX_IMAGE_DIMENSION = 1600;
 export const IMAGE_QUALITY = 0.85;
 
+export type ImageCrop = {
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+};
+
 export const SUPPORTED_IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/webp"]);
 
 export function validateImageFile(file: File): void {
@@ -38,14 +45,19 @@ export function fileToBase64(file: File): Promise<string> {
   });
 }
 
-export function downscaleImageFile(file: File): Promise<string> {
+export function downscaleImageFile(file: File, crop?: ImageCrop): Promise<string> {
   return new Promise((resolve, reject) => {
     const img = new Image();
     const url = URL.createObjectURL(file);
     img.addEventListener("load", (): void => {
       URL.revokeObjectURL(url);
-      let width = img.naturalWidth;
-      let height = img.naturalHeight;
+      const source = crop ?? { x: 0, y: 0, width: img.naturalWidth, height: img.naturalHeight };
+      if (source.width <= 0 || source.height <= 0) {
+        reject(new Error("Crop selection is empty."));
+        return;
+      }
+      let width = source.width;
+      let height = source.height;
       if (width > MAX_IMAGE_DIMENSION || height > MAX_IMAGE_DIMENSION) {
         const scale = Math.min(MAX_IMAGE_DIMENSION / width, MAX_IMAGE_DIMENSION / height);
         width = Math.round(width * scale);
@@ -59,7 +71,7 @@ export function downscaleImageFile(file: File): Promise<string> {
         reject(new Error("Could not create canvas context."));
         return;
       }
-      ctx.drawImage(img, 0, 0, width, height);
+      ctx.drawImage(img, source.x, source.y, source.width, source.height, 0, 0, width, height);
       const dataUrl = canvas.toDataURL("image/jpeg", IMAGE_QUALITY);
       resolve(dataUrl.split(",")[1] ?? "");
     });
