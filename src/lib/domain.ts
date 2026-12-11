@@ -982,7 +982,7 @@ export function usernameToInternalEmail(rawUsername: string): string {
 
 
 
-export const DateOnlyStringSchema = z.string().regex(/^\d{4}-\d{2}-\d{2}$/u);
+export const DateOnlyStringSchema = z.iso.date();
 
 
 
@@ -990,7 +990,13 @@ export const DateOnlyStringSchema = z.string().regex(/^\d{4}-\d{2}-\d{2}$/u);
 
 
 
-export const TimeStringSchema = z.string().regex(/^\d{2}:\d{2}(?::\d{2})?$/u);
+export const TimeStringSchema = z
+  .string()
+  .regex(/^\d{2}:\d{2}(?::\d{2})?$/u)
+  .refine((value) => {
+    const [hours, minutes, seconds = "0"] = value.split(":");
+    return Number(hours) <= 23 && Number(minutes) <= 59 && Number(seconds) <= 59;
+  }, "Invalid time");
 
 
 
@@ -1639,6 +1645,7 @@ export type OnboardingInput = {
 
 
   readonly sem_end: string | null;
+  readonly tracking_start_date?: string;
 
 
 
@@ -1884,11 +1891,20 @@ export const ExceptionSourceSchema = z.enum(["manual", "chat", "ocr"]);
 
 
 
-export type AuditLogData = Readonly<Record<string, string | number | boolean | null | Array<string>>>;
+export type JsonValue = string | number | boolean | null | Readonly<Record<string, JsonValue>> | ReadonlyArray<JsonValue>;
+export type AuditLogData = Readonly<Record<string, JsonValue>>;
 
 
 
 export type ExceptionSource = z.infer<typeof ExceptionSourceSchema>;
+
+export const CalendarEventScopeTargetSchema = z.object({
+  date: DateOnlyStringSchema.optional(),
+  subject_codes: z.array(z.string().min(1)).optional(),
+  start_time: TimeStringSchema.optional(),
+  end_time: TimeStringSchema.optional(),
+});
+export type CalendarEventScopeTarget = z.infer<typeof CalendarEventScopeTargetSchema>;
 
 
 
@@ -1936,26 +1952,11 @@ export const CalendarEventSchema = z.object({
 
 
 
-  scope_target: z.unknown().nullable(),
+  scope_target: CalendarEventScopeTargetSchema.nullable(),
 
 
 
 });
-
-
-
-export const CalendarEventSingleSlotSubjectIdsSchema = z.object({
-  subject_ids: z.array(z.string()),
-});
-export type CalendarEventSingleSlotSubjectIds = z.infer<typeof CalendarEventSingleSlotSubjectIdsSchema>;
-
-
-
-export const CalendarEventSingleSlotTimeRangeSchema = z.object({
-  start_time: TimeStringSchema,
-  end_time: TimeStringSchema,
-});
-export type CalendarEventSingleSlotTimeRange = z.infer<typeof CalendarEventSingleSlotTimeRangeSchema>;
 
 
 
@@ -1966,6 +1967,15 @@ export type CalendarEvent = z.infer<typeof CalendarEventSchema>;
 
 
 
+
+export const ExceptionPayloadSchema = z.object({
+  date: DateOnlyStringSchema.optional(),
+  start_time: TimeStringSchema.optional(),
+  end_time: TimeStringSchema.optional(),
+  location: z.string().optional(),
+  teachers: z.array(z.string()).optional(),
+});
+export type ExceptionPayload = z.infer<typeof ExceptionPayloadSchema>;
 
 export const ExceptionSchema = z.object({
 
@@ -1991,7 +2001,7 @@ export const ExceptionSchema = z.object({
 
 
 
-  payload: z.unknown(),
+  payload: ExceptionPayloadSchema,
 
 
 
@@ -2007,9 +2017,7 @@ export const ExceptionSchema = z.object({
 
 
 
-export type Exception = z.infer<typeof ExceptionSchema> & {
-  readonly payload: { date?: string; location?: string; teachers?: Array<string> };
-};
+export type Exception = z.infer<typeof ExceptionSchema>;
 
 
 
@@ -2097,7 +2105,7 @@ export type CalendarEventMutationInput = {
 
 
 
-  readonly scope_target: AuditLogData | null;
+  readonly scope_target: CalendarEventScopeTarget | null;
 
 
 
@@ -2125,7 +2133,7 @@ export type ExceptionMutationInput = {
 
 
 
-  readonly payload: unknown;
+  readonly payload: ExceptionPayload;
 
 
 
@@ -2176,7 +2184,7 @@ export const ParsedCalendarEventSchema = z.object({
   end_tbd: z.boolean(),
   suppress_classes: z.boolean(),
   scope: CalendarEventScopeSchema,
-  scope_target: z.unknown().nullable(),
+  scope_target: CalendarEventScopeTargetSchema.nullable(),
 });
 export type ParsedCalendarEvent = z.infer<typeof ParsedCalendarEventSchema>;
 
@@ -2233,13 +2241,6 @@ export function normalizeParsedTimetable(input: z.input<typeof ParsedTimetableRe
  * @param input Raw parsed calendar payload.
  * @returns Validated and normalized calendar result.
  */
-const ScopeTargetSchema = z.object({
-  date: DateOnlyStringSchema.optional(),
-  subject_codes: z.array(z.string()).optional(),
-  start_time: TimeStringSchema.optional(),
-  end_time: TimeStringSchema.optional(),
-});
-
 /**
  * Validates and normalizes a parsed calendar result from an Edge Function.
  * Dates are Asia/Kolkata YYYY-MM-DD calendar dates.
@@ -2262,11 +2263,11 @@ export function normalizeParsedCalendar(input: z.input<typeof ParsedCalendarResu
     // scope_target is normalized per scope: single_day syncs date to start_date;
     // single_slot requires subject_codes or a valid time range; full_period
     // allows null or an object.
-    let scopeTarget: z.infer<typeof ScopeTargetSchema> | null = null;
+    let scopeTarget: CalendarEventScopeTarget | null = null;
     if (next.scope === "single_day") {
-      scopeTarget = ScopeTargetSchema.parse({ date: next.start_date });
+      scopeTarget = { date: next.start_date };
     } else if (next.scope === "single_slot") {
-      const parsedTarget = ScopeTargetSchema.safeParse(next.scope_target);
+      const parsedTarget = CalendarEventScopeTargetSchema.safeParse(next.scope_target);
       if (!parsedTarget.success) {
         throw new Error("single_slot calendar event needs subject_codes or a valid start_time/end_time in scope_target.");
       }
@@ -2278,17 +2279,10 @@ export function normalizeParsedCalendar(input: z.input<typeof ParsedCalendarResu
       if (!hasSubjects && !hasTime) {
         throw new Error("single_slot calendar event needs subject_codes or a valid start_time/end_time in scope_target.");
       }
-      scopeTarget = ScopeTargetSchema.parse({
-        ...(parsedTarget.data ?? {}),
-        date: parsedTarget.data?.date ?? next.start_date,
-      });
-    } else if (next.scope_target !== null) {
-      // full_period: scope_target may be null or an object.
-      const parsedTarget = ScopeTargetSchema.safeParse(next.scope_target);
-      if (!parsedTarget.success) {
-        throw new Error("full_period calendar event scope_target must be null or an object.");
-      }
-      scopeTarget = parsedTarget.data;
+      scopeTarget = {
+        ...parsedTarget.data,
+        date: parsedTarget.data.date ?? next.start_date,
+      };
     }
     return { ...next, scope_target: scopeTarget };
   });

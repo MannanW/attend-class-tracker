@@ -13,9 +13,9 @@
 
 import {
 
-  CalendarEventSingleSlotSubjectIdsSchema,
+  CalendarEventScopeTargetSchema,
 
-  CalendarEventSingleSlotTimeRangeSchema,
+
 } from "./domain";
 
 import type { KolkataNowParts } from "./kolkata-date";
@@ -551,7 +551,10 @@ export function isDateSuppressed(events: ReadonlyArray<CalendarEvent>, dateStr: 
  */
 export function isInstanceSuppressedByCalendar(
   events: ReadonlyArray<CalendarEvent>,
-  instance: Pick<ClassInstance, "date" | "start_time" | "end_time" | "subject_id">,
+  instance: Pick<ClassInstance, "date" | "start_time" | "end_time" | "subject_id"> & {
+    readonly subject_code?: string;
+  },
+  subjects: ReadonlyArray<{ readonly id: string; readonly code: string }> = [],
 ): boolean {
   for (const event of events) {
     if (!event.suppress_classes) {
@@ -570,22 +573,23 @@ export function isInstanceSuppressedByCalendar(
     }
 
     if (event.scope === "single_slot" && event.start_date === instance.date) {
-      const subjectTarget = CalendarEventSingleSlotSubjectIdsSchema.safeParse(event.scope_target);
-      if (subjectTarget.success && subjectTarget.data.subject_ids.includes(instance.subject_id)) {
-        return true;
-      }
-      const timeTarget = CalendarEventSingleSlotTimeRangeSchema.safeParse(event.scope_target);
-      if (timeTarget.success) {
-        const instStart = normalizeTimeString(instance.start_time);
-        const instEnd = normalizeTimeString(instance.end_time);
-        const rStart = normalizeTimeString(timeTarget.data.start_time);
-        const rEnd = normalizeTimeString(timeTarget.data.end_time);
-        if (instStart < rEnd && rStart < instEnd) {
+      const target = CalendarEventScopeTargetSchema.safeParse(event.scope_target);
+      if (target.success) {
+        const subjectCode = instance.subject_code ?? subjects.find((subject) => subject.id === instance.subject_id)?.code;
+        if (subjectCode !== undefined && target.data.subject_codes?.includes(subjectCode) === true) {
           return true;
+        }
+        if (target.data.start_time !== undefined && target.data.end_time !== undefined) {
+          const eventStart = normalizeTimeString(target.data.start_time);
+          const eventEnd = normalizeTimeString(target.data.end_time);
+          const instanceStart = normalizeTimeString(instance.start_time);
+          const instanceEnd = normalizeTimeString(instance.end_time);
+          if (eventStart < instanceEnd && instanceStart < eventEnd) {
+            return true;
+          }
         }
       }
     }
-  }
 
   return false;
 }
@@ -673,59 +677,44 @@ export function applyExceptionsToPlanned(
 
 
       case "extra": {
-
         const rule = exception.rule_id === null ? undefined : ruleById.get(exception.rule_id);
-
         if (rule !== undefined) {
-
-        result.push({
-
-          user_id: exception.user_id ?? "",
-
-          rule_id: exception.rule_id,
-
-          subject_id: rule.subject_id,
-
-          date: exception.date,
-
-          start_time: rule.start_time,
-
-          end_time: rule.end_time,
-
-          location: rule.location,
-
-          teachers: [...rule.teachers],
-
-          status: "pending",
-
-          source: "extra",
-
-        });
-      }
-
-      break;
-
-    }
-
-
-
-      case "move": {
-
-        if (matchingIndex === -1) { break; }
-
-        const payload = exception.payload;
-
-        if (payload?.date === undefined) { break; }
-
-        const moveDate = payload.date;
-        updateMatchedInstance(result, matchingIndex, (existing) => ({ ...existing, date: moveDate }));
-
+          const startTime = exception.payload.start_time ?? rule.start_time;
+          const endTime = exception.payload.end_time ?? rule.end_time;
+          if (normalizeTimeString(endTime) <= normalizeTimeString(startTime)) { break; }
+          result.push({
+            user_id: exception.user_id,
+            rule_id: exception.rule_id,
+            subject_id: rule.subject_id,
+            date: exception.date,
+            start_time: normalizeTimeString(startTime),
+            end_time: normalizeTimeString(endTime),
+            location: exception.payload.location ?? rule.location,
+            teachers: [...(exception.payload.teachers ?? rule.teachers)],
+            status: "pending",
+            source: "extra",
+          });
+        }
         break;
-
       }
-
-
-
+      case "move": {
+        if (matchingIndex === -1) { break; }
+        const payload = exception.payload;
+        if (payload.date === undefined) { break; }
+        updateMatchedInstance(result, matchingIndex, (existing) => {
+          const startTime = payload.start_time ?? existing.start_time;
+          const endTime = payload.end_time ?? existing.end_time;
+          if (normalizeTimeString(endTime) <= normalizeTimeString(startTime)) { return existing; }
+          return {
+            ...existing,
+            date: payload.date ?? existing.date,
+            start_time: normalizeTimeString(startTime),
+            end_time: normalizeTimeString(endTime),
+            source: "moved",
+          };
+        });
+        break;
+      }
       case "room_change": {
 
         if (matchingIndex === -1) { break; }
