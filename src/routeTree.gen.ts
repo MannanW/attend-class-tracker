@@ -17,6 +17,7 @@ import { Route as AppAttendanceRouteImport } from './routes/_app/attendance'
 import { Route as AppAuditRouteImport } from './routes/_app/audit'
 import { Route as AppCalendarRouteImport } from './routes/_app/calendar'
 import { Route as AppCalendarImportRouteImport } from './routes/_app/calendar-import'
+import { Route as AppChatRouteImport } from './routes/_app/chat'
 import { Route as AppSubjectsRouteImport } from './routes/_app/subjects'
 import { Route as AppTimetableRouteImport } from './routes/_app/timetable'
 import { Route as AppTimetableImportRouteImport } from './routes/_app/timetable-import'
@@ -60,6 +61,11 @@ const AppCalendarImportRoute = AppCalendarImportRouteImport.update({
   path: '/calendar-import',
   getParentRoute: () => AppRoute,
 } as any)
+const AppChatRoute = AppChatRouteImport.update({
+  id: '/chat',
+  path: '/chat',
+  getParentRoute: () => AppRoute,
+} as any)
 const AppSubjectsRoute = AppSubjectsRouteImport.update({
   id: '/subjects',
   path: '/subjects',
@@ -84,6 +90,7 @@ export interface FileRoutesByFullPath {
   '/audit': typeof AppAuditRoute
   '/calendar': typeof AppCalendarRoute
   '/calendar-import': typeof AppCalendarImportRoute
+  '/chat': typeof AppChatRoute
   '/subjects': typeof AppSubjectsRoute
   '/timetable': typeof AppTimetableRoute
   '/timetable-import': typeof AppTimetableImportRoute
@@ -95,6 +102,7 @@ export interface FileRoutesByTo {
   '/audit': typeof AppAuditRoute
   '/calendar': typeof AppCalendarRoute
   '/calendar-import': typeof AppCalendarImportRoute
+  '/chat': typeof AppChatRoute
   '/subjects': typeof AppSubjectsRoute
   '/timetable': typeof AppTimetableRoute
   '/timetable-import': typeof AppTimetableImportRoute
@@ -109,6 +117,7 @@ export interface FileRoutesById {
   '/_app/audit': typeof AppAuditRoute
   '/_app/calendar': typeof AppCalendarRoute
   '/_app/calendar-import': typeof AppCalendarImportRoute
+  '/_app/chat': typeof AppChatRoute
   '/_app/subjects': typeof AppSubjectsRoute
   '/_app/timetable': typeof AppTimetableRoute
   '/_app/timetable-import': typeof AppTimetableImportRoute
@@ -124,6 +133,7 @@ export interface FileRouteTypes {
     | '/audit'
     | '/calendar'
     | '/calendar-import'
+    | '/chat'
     | '/subjects'
     | '/timetable'
     | '/timetable-import'
@@ -135,6 +145,7 @@ export interface FileRouteTypes {
     | '/audit'
     | '/calendar'
     | '/calendar-import'
+    | '/chat'
     | '/subjects'
     | '/timetable'
     | '/timetable-import'
@@ -148,6 +159,7 @@ export interface FileRouteTypes {
     | '/_app/audit'
     | '/_app/calendar'
     | '/_app/calendar-import'
+    | '/_app/chat'
     | '/_app/subjects'
     | '/_app/timetable'
     | '/_app/timetable-import'
@@ -218,6 +230,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AppCalendarImportRouteImport
       parentRoute: typeof AppRoute
     }
+    '/_app/chat': {
+      id: '/_app/chat'
+      path: '/chat'
+      fullPath: '/chat'
+      preLoaderRoute: typeof AppChatRouteImport
+      parentRoute: typeof AppRoute
+    }
     '/_app/subjects': {
       id: '/_app/subjects'
       path: '/subjects'
@@ -247,6 +266,7 @@ interface AppRouteChildren {
   AppAuditRoute: typeof AppAuditRoute
   AppCalendarRoute: typeof AppCalendarRoute
   AppCalendarImportRoute: typeof AppCalendarImportRoute
+  AppChatRoute: typeof AppChatRoute
   AppSubjectsRoute: typeof AppSubjectsRoute
   AppTimetableRoute: typeof AppTimetableRoute
   AppTimetableImportRoute: typeof AppTimetableImportRoute
@@ -258,6 +278,7 @@ const AppRouteChildren: AppRouteChildren = {
   AppAuditRoute: AppAuditRoute,
   AppCalendarRoute: AppCalendarRoute,
   AppCalendarImportRoute: AppCalendarImportRoute,
+  AppChatRoute: AppChatRoute,
   AppSubjectsRoute: AppSubjectsRoute,
   AppTimetableRoute: AppTimetableRoute,
   AppTimetableImportRoute: AppTimetableImportRoute,

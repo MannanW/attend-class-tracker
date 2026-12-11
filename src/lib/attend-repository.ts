@@ -133,6 +133,8 @@ import type { KolkataNowParts } from "./kolkata-date";
 
 import { normalizeTimeString } from "./kolkata-date";
 import { calculateSubjectAttendance } from "./attendance-math";
+import type { PendingChange } from "../../supabase/functions/_shared/chat-edit";
+import { isChatProposal } from "../../supabase/functions/_shared/chat-edit";
 
 
 
@@ -204,21 +206,10 @@ export type AttendBackend = {
 
 
   updateSubject(
-
-
-
     userId: string,
-
-
-
     subjectId: string,
-
-
-
     input: SubjectMutationInput,
-
-
-
+    auditSource?: string,
   ): Promise<SubjectWithTeachers>;
 
 
@@ -306,42 +297,23 @@ export type AttendBackend = {
 
 
   createCalendarEvent(
-
-
-
     userId: string,
-
-
-
-      rawInput: CalendarEventMutationInput,
-
-
-
+    rawInput: CalendarEventMutationInput,
+    auditSource?: string,
   ): Promise<CalendarEvent>;
 
 
 
   updateCalendarEvent(
-
-
-
     userId: string,
-
-
-
     eventId: string,
-
-
-
-      rawInput: CalendarEventMutationInput,
-
-
-
+    rawInput: CalendarEventMutationInput,
+    auditSource?: string,
   ): Promise<CalendarEvent>;
 
 
 
-  deleteCalendarEvent(userId: string, eventId: string): Promise<void>;
+  deleteCalendarEvent(userId: string, eventId: string, auditSource?: string): Promise<void>;
 
 
 
@@ -350,48 +322,33 @@ export type AttendBackend = {
 
 
   createException(
-
-
-
     userId: string,
-
-
-
     input: ExceptionMutationInput,
-
-
-
+    auditSource?: string,
   ): Promise<z.infer<typeof ExceptionSchema>>;
 
 
 
   updateException(
-
-
-
     userId: string,
-
-
-
     exceptionId: string,
-
-
-
     input: ExceptionMutationInput,
-
-
-
+    auditSource?: string,
   ): Promise<z.infer<typeof ExceptionSchema>>;
 
 
 
-  deleteException(userId: string, exceptionId: string): Promise<void>;
+  deleteException(userId: string, exceptionId: string, auditSource?: string): Promise<void>;
 
 
 
   listAuditLog(userId: string): Promise<ReadonlyArray<AuditLogEntry>>;
 
 
+
+  listPendingChanges(userId: string): Promise<ReadonlyArray<PendingChange>>;
+
+  deletePendingChange(userId: string, pendingId: string): Promise<void>;
 
   writeAuditLog(
 
@@ -462,6 +419,13 @@ const ExceptionArraySchema = z.array(ExceptionSchema);
 
 
 const AuditLogEntryArraySchema = z.array(AuditLogEntrySchema);
+export const PendingChangeSchema = z.object({
+  id: z.uuid(),
+  user_id: z.uuid(),
+  proposal: z.custom<PendingChange["proposal"]>((value) => isChatProposal(value)),
+  created_at: z.string(),
+});
+const PendingChangeArraySchema = z.array(PendingChangeSchema);
 
 
 
@@ -1148,21 +1112,10 @@ export function createSupabaseAttendBackend(client: SupabaseClient): AttendBacke
 
 
     async updateSubject(
-
-
-
       userId: string,
-
-
-
       subjectId: string,
-
-
-
       input: SubjectMutationInput,
-
-
-
+      auditSource = "manual",
     ): Promise<SubjectWithTeachers> {
 
 
@@ -1371,7 +1324,7 @@ export function createSupabaseAttendBackend(client: SupabaseClient): AttendBacke
 
 
       const updated = { ...subject, teachers: updatedTeachers };
-      await this.writeAuditLog(userId, "subjects", subject.id, subjectAuditData(oldSubject), subjectAuditData(updated), "manual");
+      await this.writeAuditLog(userId, "subjects", subject.id, subjectAuditData(oldSubject), subjectAuditData(updated), auditSource);
       return updated;
 
 
@@ -2257,17 +2210,9 @@ export function createSupabaseAttendBackend(client: SupabaseClient): AttendBacke
 
 
     async createCalendarEvent(
-
-
-
       userId: string,
-
-
-
       rawInput: CalendarEventMutationInput,
-
-
-
+      auditSource = "manual",
     ): Promise<CalendarEvent> {
       const input = normalizeCalendarEventInput(rawInput);
 
@@ -2343,7 +2288,7 @@ export function createSupabaseAttendBackend(client: SupabaseClient): AttendBacke
         suppress_classes: created.suppress_classes,
         scope: created.scope,
         scope_target: created.scope_target === null ? null : JSON.stringify(created.scope_target),
-      }, "manual");
+      }, auditSource);
 
       return created;
 
@@ -2358,21 +2303,10 @@ export function createSupabaseAttendBackend(client: SupabaseClient): AttendBacke
 
 
     async updateCalendarEvent(
-
-
-
       userId: string,
-
-
-
       eventId: string,
-
-
-
       rawInput: CalendarEventMutationInput,
-
-
-
+      auditSource = "manual",
     ): Promise<CalendarEvent> {
       const input = normalizeCalendarEventInput(rawInput);
 
@@ -2446,7 +2380,7 @@ export function createSupabaseAttendBackend(client: SupabaseClient): AttendBacke
 
 
       const updated = CalendarEventSchema.parse(data);
-      await this.writeAuditLog(userId, "calendar_events", updated.id, oldEvent === null ? null : calendarEventAuditData(oldEvent), calendarEventAuditData(updated), "manual");
+      await this.writeAuditLog(userId, "calendar_events", updated.id, oldEvent === null ? null : calendarEventAuditData(oldEvent), calendarEventAuditData(updated), auditSource);
 
       return updated;
 
@@ -2460,7 +2394,7 @@ export function createSupabaseAttendBackend(client: SupabaseClient): AttendBacke
 
 
 
-    async deleteCalendarEvent(userId: string, eventId: string): Promise<void> {
+    async deleteCalendarEvent(userId: string, eventId: string, auditSource = "manual"): Promise<void> {
 
 
 
@@ -2473,7 +2407,7 @@ export function createSupabaseAttendBackend(client: SupabaseClient): AttendBacke
 
       if (error !== null) { throw new Error("Failed to delete calendar event: " + error.message); }
 
-      if (oldEvent !== null) { await this.writeAuditLog(userId, "calendar_events", oldEvent.id, calendarEventAuditData(oldEvent), null, "manual"); }
+      if (oldEvent !== null) { await this.writeAuditLog(userId, "calendar_events", oldEvent.id, calendarEventAuditData(oldEvent), null, auditSource); }
 
 
 
@@ -2510,17 +2444,9 @@ export function createSupabaseAttendBackend(client: SupabaseClient): AttendBacke
 
 
     async createException(
-
-
-
       userId: string,
-
-
-
       input: ExceptionMutationInput,
-
-
-
+      auditSource = "manual",
     ): Promise<z.infer<typeof ExceptionSchema>> {
       validateExceptionInput(input);
 
@@ -2586,7 +2512,7 @@ export function createSupabaseAttendBackend(client: SupabaseClient): AttendBacke
         payload: JSON.stringify(created.payload),
         note: created.note,
         source: created.source,
-      }, "manual");
+      }, auditSource);
 
       return created;
 
@@ -2601,21 +2527,10 @@ export function createSupabaseAttendBackend(client: SupabaseClient): AttendBacke
 
 
     async updateException(
-
-
-
       userId: string,
-
-
-
       exceptionId: string,
-
-
-
       input: ExceptionMutationInput,
-
-
-
+      auditSource = "manual",
     ): Promise<z.infer<typeof ExceptionSchema>> {
 
 
@@ -2681,7 +2596,7 @@ export function createSupabaseAttendBackend(client: SupabaseClient): AttendBacke
 
 
       const updated = ExceptionSchema.parse(data);
-      await this.writeAuditLog(userId, "exceptions", updated.id, oldException === null ? null : exceptionAuditData(oldException), exceptionAuditData(updated), "manual");
+      await this.writeAuditLog(userId, "exceptions", updated.id, oldException === null ? null : exceptionAuditData(oldException), exceptionAuditData(updated), auditSource);
 
       return updated;
 
@@ -2695,7 +2610,7 @@ export function createSupabaseAttendBackend(client: SupabaseClient): AttendBacke
 
 
 
-    async deleteException(userId: string, exceptionId: string): Promise<void> {
+    async deleteException(userId: string, exceptionId: string, auditSource = "manual"): Promise<void> {
 
 
 
@@ -2708,7 +2623,7 @@ export function createSupabaseAttendBackend(client: SupabaseClient): AttendBacke
 
       if (error !== null) { throw new Error("Failed to delete exception: " + error.message); }
 
-      if (oldException !== null) { await this.writeAuditLog(userId, "exceptions", oldException.id, exceptionAuditData(oldException), null, "manual"); }
+      if (oldException !== null) { await this.writeAuditLog(userId, "exceptions", oldException.id, exceptionAuditData(oldException), null, auditSource); }
 
 
 
@@ -2719,6 +2634,26 @@ export function createSupabaseAttendBackend(client: SupabaseClient): AttendBacke
 
 
 
+
+    async listPendingChanges(userId: string): Promise<ReadonlyArray<PendingChange>> {
+      const { data, error } = await client.from("pending_changes")
+        .select("id, user_id, proposal, created_at")
+        .eq("user_id", userId)
+        .order("created_at", { ascending: false });
+      if (error !== null) {
+        throw new Error("Failed to load pending chat proposals: " + error.message);
+      }
+      return PendingChangeArraySchema.parse(data);
+    },
+
+    async deletePendingChange(userId: string, pendingId: string): Promise<void> {
+      const { error } = await client.from("pending_changes").delete()
+        .eq("id", pendingId)
+        .eq("user_id", userId);
+      if (error !== null) {
+        throw new Error("Failed to clear chat proposal: " + error.message);
+      }
+    },
 
     async listAuditLog(userId: string): Promise<ReadonlyArray<AuditLogEntry>> {
 

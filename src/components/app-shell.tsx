@@ -1,5 +1,5 @@
 ﻿import { Link, useRouterState } from "@tanstack/react-router";
-import { BarChart3, BookOpen, Calendar, CalendarClock, History, Home, LogOut } from "lucide-react";
+import { BarChart3, BookOpen, Calendar, CalendarClock, History, Home, LogOut, MessageSquareText } from "lucide-react";
 import type { ReactElement, ReactNode } from "react";
 
 import { Button } from "@/components/ui/button";
@@ -7,7 +7,7 @@ import { useAuth } from "@/lib/auth-context";
 import { cn } from "@/lib/utils";
 
 type NavItem = {
-  readonly to: "/" | "/attendance" | "/calendar" | "/subjects" | "/timetable";
+  readonly to: "/" | "/attendance" | "/calendar" | "/subjects" | "/timetable" | "/chat";
   readonly label: string;
   readonly icon: typeof Home;
 };
@@ -18,6 +18,7 @@ const NAV_ITEMS: ReadonlyArray<NavItem> = [
   { to: "/subjects", label: "Subjects", icon: BookOpen },
   { to: "/calendar", label: "Calendar", icon: Calendar },
   { to: "/timetable", label: "Timetable", icon: CalendarClock },
+  { to: "/chat", label: "Chat", icon: MessageSquareText },
 ];
 
 export function AppShell({ children }: { readonly children: ReactNode }): ReactElement {
@@ -93,7 +94,7 @@ export function AppShell({ children }: { readonly children: ReactNode }): ReactE
         aria-label="Mobile navigation"
         className="fixed inset-x-0 bottom-0 z-30 border-t border-border/80 bg-card/95 backdrop-blur-md sm:hidden"
       >
-        <div className="mx-auto grid max-w-md grid-cols-5">
+        <div className="mx-auto grid max-w-md grid-cols-6">
           {NAV_ITEMS.map((item) => {
             const Icon = item.icon;
             const active = pathname === item.to;

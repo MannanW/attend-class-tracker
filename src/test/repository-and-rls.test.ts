@@ -5,6 +5,8 @@ import { describe, expect, it } from "vitest";
 import type { z } from "zod";
 
 import type { AttendBackend } from "@/lib/attend-repository";
+import type { PendingChange } from "../../supabase/functions/_shared/chat-edit";
+import { applyChatProposal, buildChatContext, discardChatProposal } from "@/lib/chat";
 import {
   changeSectionWithBaselines,
   deleteTimetableRuleAndCleanup,
@@ -41,12 +43,17 @@ class RlsInMemoryDatabase {
   private readonly calendarEvents = new Map<string, CalendarEvent>();
   private readonly exceptions = new Map<string, z.infer<typeof ExceptionSchema>>();
   private readonly auditLog = new Map<string, AuditLogEntry>();
+  private readonly pendingChanges = new Map<string, PendingChange>();
   private sequence = 0;
 
   private nextId(prefix: string): string {
     this.sequence += 1;
     const suffix = String(this.sequence).padStart(12, "0");
     return `${prefix}-0000-4000-8000-${suffix}`;
+  }
+
+  public stagePendingChange(pending: PendingChange): void {
+    this.pendingChanges.set(pending.id, pending);
   }
 
   public asUser(authUserId: string): AttendBackend {
@@ -425,6 +432,18 @@ class RlsInMemoryDatabase {
         toPromise(() => {
           assertOwner(userId);
           this.exceptions.delete(exceptionId);
+        }),
+
+      listPendingChanges: (userId: string): Promise<ReadonlyArray<PendingChange>> =>
+        toPromise(() => {
+          assertOwner(userId);
+          return [...this.pendingChanges.values()].filter((item) => item.user_id === authUserId);
+        }),
+
+      deletePendingChange: (userId: string, pendingId: string): Promise<void> =>
+        toPromise(() => {
+          assertOwner(userId);
+          this.pendingChanges.delete(pendingId);
         }),
 
       listAuditLog: (userId: string): Promise<ReadonlyArray<AuditLogEntry>> =>
@@ -1014,6 +1033,103 @@ describe("Window generation idempotency, rule edit/delete, and RLS isolation", (
     if (entry === undefined) { throw new Error("Expected audit entry"); }
     await undoAuditEntry(userA, USER_A, entry);
     expect((await userA.listCalendarEvents(USER_A))[0]?.title).toBe("Mid semester");
+  });
+});
+
+describe("Phase 4 chat proposal lifecycle", () => {
+  it("confirm applies attendance with a chat audit and discard clears only the pending row", async () => {
+    const db = new RlsInMemoryDatabase();
+    const userA = db.asUser(USER_A);
+    const subject = await userA.createSubject(USER_A, {
+      code: "CS401",
+      name: "Distributed Systems",
+      type: "theory",
+      is_mandatory: true,
+      counts_as: 1,
+      color: "sky",
+      teachers: ["Dr. Rao"],
+    });
+    await userA.insertTimetableRule(USER_A, {
+      subject_id: subject.id,
+      day_of_week: 2,
+      start_time: "09:00:00",
+      end_time: "10:00:00",
+      location: "Room 401",
+      teachers: ["Dr. Rao"],
+      recurrence: "every_week",
+      anchor_week_start: "2026-08-31",
+      valid_from: "2026-08-31",
+      valid_to: null,
+    });
+    await syncWindowInstances(userA, {
+      userId: USER_A,
+      semStart: "2026-08-31",
+      semEnd: null,
+      todayKolkata: "2026-09-01",
+    });
+    const instance = (await userA.listClassInstances(USER_A))[0];
+    if (instance === undefined) { throw new Error("Expected generated class instance"); }
+    const [subjects, timetableRules, classInstances, calendarEvents, exceptions] = await Promise.all([
+      userA.listSubjectsWithTeachers(USER_A),
+      userA.listTimetableRules(USER_A),
+      userA.listClassInstances(USER_A),
+      userA.listCalendarEvents(USER_A),
+      userA.listExceptions(USER_A),
+    ]);
+    const context = buildChatContext({
+      currentDate: "2026-09-01",
+      subjects,
+      timetableRules,
+      classInstances,
+      calendarEvents,
+      exceptions,
+    });
+    const pending: PendingChange = {
+      id: "99999999-9999-4999-8999-999999999999",
+      user_id: USER_A,
+      proposal: {
+        summary: "Mark CS401 present.",
+        actions: [{ type: "mark_attendance", instance_id: instance.id, status: "present" }],
+        warnings: [],
+      },
+      created_at: "2026-09-01T09:00:00.000Z",
+    };
+    db.stagePendingChange(pending);
+    await applyChatProposal({
+      backend: userA,
+      userId: USER_A,
+      pending,
+      context,
+      semStart: "2026-08-31",
+      semEnd: null,
+      nowParts: { date: "2026-09-01", time: "10:00:00" },
+    });
+    expect((await userA.listClassInstances(USER_A))[0]?.status).toBe("present");
+    expect(await userA.listPendingChanges(USER_A)).toEqual([]);
+    const confirmedAudits = await userA.listAuditLog(USER_A);
+    expect(confirmedAudits).toHaveLength(1);
+    expect(confirmedAudits[0]).toMatchObject({
+      entity: "class_instances",
+      entity_id: instance.id,
+      old_data: { status: "pending" },
+      new_data: { status: "present" },
+      source: "chat",
+    });
+
+    const discarded: PendingChange = {
+      ...pending,
+      id: "88888888-8888-4888-8888-888888888888",
+      proposal: {
+        ...pending.proposal,
+        actions: [{ type: "mark_attendance", instance_id: instance.id, status: "absent" }],
+      },
+    };
+    db.stagePendingChange(discarded);
+    await discardChatProposal(userA, USER_A, discarded.id);
+    expect(await userA.listPendingChanges(USER_A)).toEqual([]);
+    expect((await userA.listClassInstances(USER_A))[0]?.status).toBe("present");
+    expect(await userA.listAuditLog(USER_A)).toEqual(confirmedAudits);
+    expect(await userA.listExceptions(USER_A)).toEqual([]);
   });
 });
 

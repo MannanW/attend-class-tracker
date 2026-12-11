@@ -37,13 +37,15 @@ function parseJsonContent(content: string): unknown {
   return JSON.parse(cleaned);
 }
 
-export async function parseDocumentWithLovable(options: {
+type LovableRequestOptions = {
   readonly apiKey: string;
   readonly systemPrompt: string;
   readonly userPrompt: string;
-  readonly attachment: LovableContentPart;
-  readonly schemaName: string;
-  readonly schema: Readonly<Record<string, unknown>>;
+};
+
+async function requestLovableJson(options: LovableRequestOptions & {
+  readonly content: ReadonlyArray<LovableContentPart>;
+  readonly responseFormat: Readonly<Record<string, unknown>>;
 }): Promise<unknown> {
   let response: Response;
   try {
@@ -55,14 +57,8 @@ export async function parseDocumentWithLovable(options: {
       },
       body: JSON.stringify({
         model: MODEL,
-        messages: [
-          { role: "system", content: options.systemPrompt },
-          { role: "user", content: [{ type: "text", text: options.userPrompt }, options.attachment] },
-        ],
-        response_format: {
-          type: "json_schema",
-          json_schema: { name: options.schemaName, strict: true, schema: options.schema },
-        },
+        messages: [{ role: "system", content: options.systemPrompt }, { role: "user", content: options.content }],
+        response_format: options.responseFormat,
       }),
       signal: AbortSignal.timeout(60_000),
     });
@@ -88,4 +84,27 @@ export async function parseDocumentWithLovable(options: {
   } catch {
     throw new LovableAiError("The AI provider returned invalid data. Retry or use manual entry.", 502);
   }
+}
+
+export function parseDocumentWithLovable(options: LovableRequestOptions & {
+  readonly attachment: LovableContentPart;
+  readonly schemaName: string;
+  readonly schema: Readonly<Record<string, unknown>>;
+}): Promise<unknown> {
+  return requestLovableJson({
+    ...options,
+    content: [{ type: "text", text: options.userPrompt }, options.attachment],
+    responseFormat: {
+      type: "json_schema",
+      json_schema: { name: options.schemaName, strict: true, schema: options.schema },
+    },
+  });
+}
+
+export function parseTextWithLovable(options: LovableRequestOptions): Promise<unknown> {
+  return requestLovableJson({
+    ...options,
+    content: [{ type: "text", text: options.userPrompt }],
+    responseFormat: { type: "json_object" },
+  });
 }
