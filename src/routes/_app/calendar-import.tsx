@@ -11,7 +11,7 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useAuth } from "@/lib/auth-context";
 import type { CalendarEventMutationInput, CalendarEventScope, CalendarEventScopeTarget, CalendarEventType, ParsedCalendarResult } from "@/lib/domain";
-import { normalizeParsedCalendar } from "@/lib/domain";
+import { normalizeCalendarEventInput, normalizeParsedCalendar } from "@/lib/domain";
 import { clearOcrDraft, getOcrDraft, setOcrDraft } from "@/lib/ocr-draft";
 import { getSupabaseBrowserClient } from "@/lib/supabase/client";
 import { getRequiredBackend, useCreateCalendarEventMutation } from "@/lib/use-attend-data";
@@ -127,12 +127,12 @@ function CalendarImportPage(): ReactElement {
     setLoading(true);
     setErrors([]);
     try {
+      const inputs = events.map((event) => normalizeCalendarEventInput(eventInput(event)));
       const backend = getRequiredBackend();
       const existing = await backend.listCalendarEvents(ownerId);
       const keys = new Set(existing.map((event) => [event.type, event.title, event.start_date, event.scope].join("|")));
       const eventIds: Array<string> = [];
-      for (const event of events) {
-        const input = eventInput(event);
+      for (const input of inputs) {
         const key = [input.type, input.title, input.start_date, input.scope].join("|");
         if (keys.has(key)) { continue; }
         const created = await createEvent.mutateAsync(input);
@@ -147,7 +147,10 @@ function CalendarImportPage(): ReactElement {
       toast.success("Calendar events imported");
       await navigate({ to: "/calendar" });
     } catch (error) {
-      setErrors([error instanceof Error ? error.message : "Import failed."]);
+      setErrors([
+        error instanceof Error ? error.message : "Import failed.",
+        "Events already saved are kept. Fix the error and confirm again to resume without duplicating them.",
+      ]);
     } finally {
       setLoading(false);
     }

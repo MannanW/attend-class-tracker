@@ -66,6 +66,41 @@ function teachers(value: string): ReadonlyArray<string> {
   return value.split(",").map((name) => name.trim()).filter((name) => name.length > 0);
 }
 
+function validateImportInputs(
+  inputSubjects: ReadonlyArray<EditableSubject>,
+  inputSlots: ReadonlyArray<EditableSlot>,
+): { readonly subjects: ReadonlyArray<EditableSubject>; readonly slots: ReadonlyArray<EditableSlot> } {
+  const seenCodes = new Set<string>();
+  const validatedSubjects = inputSubjects.map((subject) => {
+    const code = subject.code.trim();
+    const name = subject.name.trim();
+    const key = code.toLowerCase();
+    if (code.length === 0 || name.length === 0) { throw new Error("Every subject needs a code and name."); }
+    if (!Number.isInteger(subject.counts_as) || subject.counts_as < 1) { throw new Error("Every subject weight must be an integer of at least 1."); }
+    if (seenCodes.has(key)) { throw new Error("Duplicate subject code: " + code); }
+    seenCodes.add(key);
+    return { ...subject, code, name };
+  });
+  const validatedSlots = inputSlots.map((slot) => {
+    const subjectCode = slot.subject_code.trim().toLowerCase();
+    if (!seenCodes.has(subjectCode)) { throw new Error("Slot has an unknown subject: " + slot.subject_code); }
+    if (!Number.isInteger(slot.day) || slot.day < 1 || slot.day > 5) { throw new Error("Every slot day must be between 1 and 5."); }
+    const startTime = normalizeTimeString(slot.start_time);
+    const endTime = normalizeTimeString(slot.end_time);
+    if (endTime <= startTime) { throw new Error("Every slot must end after it starts."); }
+    return {
+      ...slot,
+      subject_code: slot.subject_code.trim(),
+      start_time: startTime,
+      end_time: endTime,
+      anchor_week_start: slot.recurrence === "alternate" && slot.anchor_week_start !== null
+        ? getMondayOfWeek(slot.anchor_week_start)
+        : slot.anchor_week_start,
+    };
+  });
+  return { subjects: validatedSubjects, slots: validatedSlots };
+}
+
 function TimetableImportPage(): ReactElement {
   const navigate = useNavigate();
   const { user, profile } = useAuth();
@@ -119,12 +154,13 @@ function TimetableImportPage(): ReactElement {
     setLoading(true);
     setErrors([]);
     try {
+      const validated = validateImportInputs(subjects, slots);
       const backend = getRequiredBackend();
       const existingSubjects = await backend.listSubjectsWithTeachers(ownerId);
       const subjectIds = new Map(existingSubjects.map((subject) => [subject.code.trim().toLowerCase(), subject.id]));
       const subjectIdsCreated: Array<string> = [];
       const seenCodes = new Set<string>();
-      for (const subject of subjects) {
+      for (const subject of validated.subjects) {
         const key = subject.code.trim().toLowerCase();
         if (key.length === 0 || subject.name.trim().length === 0) { throw new Error("Every subject needs a code and name."); }
         if (seenCodes.has(key)) { throw new Error("Duplicate subject code: " + subject.code); }
@@ -154,7 +190,7 @@ function TimetableImportPage(): ReactElement {
         rule.anchor_week_start,
       ].join("|")));
       const ruleIds: Array<string> = [];
-      for (const slot of slots) {
+      for (const slot of validated.slots) {
         const subjectId = subjectIds.get(slot.subject_code.trim().toLowerCase());
         if (subjectId === undefined) { throw new Error("Slot has an unknown subject: " + slot.subject_code); }
         const startTime = normalizeTimeString(slot.start_time);
@@ -188,7 +224,10 @@ function TimetableImportPage(): ReactElement {
       toast.success("Timetable imported");
       await navigate({ to: "/timetable" });
     } catch (error) {
-      setErrors([error instanceof Error ? error.message : "Import failed."]);
+      setErrors([
+        error instanceof Error ? error.message : "Import failed.",
+        "Rows already saved are kept. Fix the error and confirm again to resume without duplicating them.",
+      ]);
     } finally {
       setLoading(false);
     }

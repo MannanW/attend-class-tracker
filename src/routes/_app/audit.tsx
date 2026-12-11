@@ -20,7 +20,11 @@ function actionLabel(entry: AuditLogEntry): string {
 }
 
 function supportsUndo(entry: AuditLogEntry): boolean {
-  return entry.entity === "calendar_events" || entry.entity === "exceptions" || entry.entity === "subjects";
+  if (entry.entity === "subjects") {
+    return entry.old_data !== null;
+  }
+  return (entry.entity === "calendar_events" || entry.entity === "exceptions") &&
+    (entry.old_data !== null || entry.new_data !== null);
 }
 
 function formatTimestamp(value: string): string {

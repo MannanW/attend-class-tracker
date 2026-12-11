@@ -124,13 +124,13 @@ describe("Open-ended exam 21-day prompt", () => {
     expect(getOpenEndedExamsDueForReview(events, now).length).toBe(0);
   });
 
-  it("ignores non-exam events and events without suppression", () => {
+  it("ignores non-exam events but includes open exams without class suppression", () => {
     const events = [
       makeEvent({ type: "holiday", scope: "full_period", start_date: "2026-09-01", end_date: null, suppress_classes: true }),
       makeEvent({ type: "exam", scope: "single_day", start_date: "2026-09-01", suppress_classes: true }),
       makeEvent({ type: "exam", scope: "full_period", start_date: "2026-09-01", end_date: null, suppress_classes: false }),
     ];
-    expect(getOpenEndedExamsDueForReview(events, now).length).toBe(0);
+    expect(getOpenEndedExamsDueForReview(events, now).length).toBe(1);
   });
 
   it("single_slot and single_day exams are ignored by the prompt", () => {

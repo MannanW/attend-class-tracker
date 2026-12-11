@@ -3039,7 +3039,8 @@ export function syncWindowInstances(
     const stalePendingIds = existingInstances
       .filter((instance) => {
         if (!isFuturePendingInstance(instance, nowParts)) { return false; }
-        if (bounds !== null && (instance.date < bounds.windowStart || instance.date > bounds.windowEnd)) { return false; }
+      const insideWindow = bounds !== null && instance.date >= bounds.windowStart && instance.date <= bounds.windowEnd;
+      if (!insideWindow && instance.source === "rule") { return false; }
         const key = instanceKey(instance);
         return !desiredKeys.has(key);
       })
@@ -3346,11 +3347,8 @@ export async function updateTimetableRuleAndSync(
 
 
 
-  await backend.deleteInstancesByIds(params.userId, futurePendingIds);
-
-
-
   const updated = await backend.updateTimetableRule(params.userId, params.ruleId, params.input);
+  await backend.deleteInstancesByIds(params.userId, futurePendingIds);
 
 
 
@@ -3455,11 +3453,8 @@ export async function deleteTimetableRuleAndCleanup(
 
 
 
-  await backend.deleteInstancesByIds(params.userId, futurePendingIds);
-
-
-
   await backend.deleteTimetableRule(params.userId, params.ruleId);
+  await backend.deleteInstancesByIds(params.userId, futurePendingIds);
 
 
 

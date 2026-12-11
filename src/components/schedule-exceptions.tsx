@@ -10,6 +10,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import type { Exception, ExceptionAction, ExceptionMutationInput } from "@/lib/domain";
 import { ExceptionActionSchema } from "@/lib/domain";
 import { formatShortDate, getTodayKolkataDate } from "@/lib/kolkata-date";
+import { doesRuleMatchDate } from "@/lib/timetable";
 import {
   useCreateExceptionMutation,
   useDeleteExceptionMutation,
@@ -99,6 +100,25 @@ export function ScheduleExceptions(props: {
   const save = async (): Promise<void> => {
     if (ruleId.length === 0 || date.length === 0) {
       setError("Choose a class date and timetable rule.");
+      return;
+    }
+    const selectedRule = ruleById.get(ruleId);
+    if (selectedRule === undefined) {
+      setError("Choose an existing timetable rule.");
+      return;
+    }
+    const dateInSemester = (value: string): boolean =>
+      (props.semStart === null || value >= props.semStart) && (props.semEnd === null || value <= props.semEnd);
+    if (!dateInSemester(date) || (action === "move" && !dateInSemester(targetDate))) {
+      setError("Exception dates must stay within the semester.");
+      return;
+    }
+    if (action === "extra" && doesRuleMatchDate(selectedRule, date)) {
+      setError("This rule already has a class on that date. Edit that class or choose another date.");
+      return;
+    }
+    if (action === "move" && targetDate.length > 0 && doesRuleMatchDate(selectedRule, targetDate)) {
+      setError("This rule already has a class on the target date. Choose another date.");
       return;
     }
     const input: ExceptionMutationInput = {

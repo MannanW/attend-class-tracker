@@ -764,9 +764,9 @@ export function applyExceptionsToPlanned(
 /**
  * Returns calendar events that should prompt "Has the exam period ended?"
  *
- * An open-ended exam is a full_period `exam` with `suppress_classes` set and no
- * fixed end (`end_date` is null or `end_tbd` is true) that has been active for
- * more than 21 days in `Asia/Kolkata` calendar time.
+ * An open-ended exam is a full_period `exam` with no fixed end (`end_date` is
+ * null or `end_tbd` is true) that has been active for more than 21 days in
+ * `Asia/Kolkata` calendar time.
  *
  * @param events Calendar events for the user.
  * @param nowDate Current Kolkata date (`YYYY-MM-DD`).
@@ -779,7 +779,7 @@ export function getOpenEndedExamsDueForReview(
   const due: Array<CalendarEvent> = [];
 
   for (const event of events) {
-    if (event.type !== "exam" || event.scope !== "full_period" || !event.suppress_classes) {
+    if (event.type !== "exam" || event.scope !== "full_period") {
       continue;
     }
     if (event.end_date !== null && !event.end_tbd) {
