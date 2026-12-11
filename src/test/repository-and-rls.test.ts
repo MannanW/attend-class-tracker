@@ -736,6 +736,112 @@ describe("Window generation idempotency, rule edit/delete, and RLS isolation", (
     });
   });
 
+  it("keeps generated instances when a timetable rule update fails", async () => {
+    const db = new RlsInMemoryDatabase();
+    const userA = db.asUser(USER_A);
+    const subject = await userA.createSubject(USER_A, {
+      code: "CS305",
+      name: "Operating Systems",
+      type: "theory",
+      is_mandatory: true,
+      counts_as: 1,
+      color: "sky",
+      teachers: [],
+    });
+    const rule = await userA.insertTimetableRule(USER_A, {
+      subject_id: subject.id,
+      day_of_week: 2,
+      start_time: "09:00:00",
+      end_time: "10:00:00",
+      location: "Room 101",
+      teachers: [],
+      recurrence: "every_week",
+      anchor_week_start: "2026-08-31",
+      valid_from: "2026-08-31",
+      valid_to: null,
+    });
+    await syncWindowInstances(userA, {
+      userId: USER_A,
+      semStart: "2026-08-31",
+      semEnd: null,
+      todayKolkata: "2026-09-01",
+    });
+    const failingBackend: AttendBackend = {
+      ...userA,
+      updateTimetableRule: () => Promise.reject(new Error("Simulated update failure")),
+    };
+    await expect(updateTimetableRuleAndSync(failingBackend, {
+      userId: USER_A,
+      ruleId: rule.id,
+      input: {
+        subject_id: subject.id,
+        day_of_week: 2,
+        start_time: "11:00:00",
+        end_time: "12:00:00",
+        location: "Room 404",
+        teachers: [],
+        recurrence: "every_week",
+        anchor_week_start: "2026-08-31",
+        valid_from: "2026-08-31",
+        valid_to: null,
+      },
+      semStart: "2026-08-31",
+      semEnd: null,
+      nowParts: { date: "2026-09-02", time: "10:00:00" },
+    })).rejects.toThrow("Simulated update failure");
+    expect(await userA.listClassInstances(USER_A)).toHaveLength(2);
+  });
+
+  it("removes future extra instances outside the rolling window when their exception is deleted", async () => {
+    const db = new RlsInMemoryDatabase();
+    const userA = db.asUser(USER_A);
+    const subject = await userA.createSubject(USER_A, {
+      code: "CS306",
+      name: "Computer Networks",
+      type: "theory",
+      is_mandatory: true,
+      counts_as: 1,
+      color: "sky",
+      teachers: [],
+    });
+    const rule = await userA.insertTimetableRule(USER_A, {
+      subject_id: subject.id,
+      day_of_week: 2,
+      start_time: "09:00:00",
+      end_time: "10:00:00",
+      location: "Room 101",
+      teachers: [],
+      recurrence: "every_week",
+      anchor_week_start: "2026-08-31",
+      valid_from: "2026-08-31",
+      valid_to: null,
+    });
+    const exception = await userA.createException(USER_A, {
+      date: "2026-10-07",
+      rule_id: rule.id,
+      action: "extra",
+      payload: { start_time: "13:00", end_time: "14:00" },
+      note: null,
+      source: "manual",
+    });
+    const sync = async (): Promise<void> => {
+      await syncWindowInstances(userA, {
+        userId: USER_A,
+        semStart: "2026-08-31",
+        semEnd: null,
+        todayKolkata: "2026-09-01",
+        nowParts: { date: "2026-09-02", time: "10:00:00" },
+      });
+    };
+    await sync();
+    expect((await userA.listClassInstances(USER_A)).some((instance) => instance.date === exception.date)).toBe(true);
+    await userA.deleteException(USER_A, exception.id);
+    await sync();
+    const remaining = await userA.listClassInstances(USER_A);
+    expect(remaining).toHaveLength(2);
+    expect(remaining.some((instance) => instance.date === exception.date)).toBe(false);
+  });
+
   it("pre-fills section-change baselines only from tracked classes before the new start", async () => {
     const db = new RlsInMemoryDatabase();
     const userA = db.asUser(USER_A);
@@ -805,6 +911,80 @@ describe("Window generation idempotency, rule edit/delete, and RLS isolation", (
     expect(profile).toMatchObject({ section: "B", tracking_start_date: "2026-09-08" });
     expect(updated).toMatchObject({ baseline_held: 3, baseline_attended: 2 });
     expect((await userA.listAuditLog(USER_A)).some((entry) => entry.entity === "profiles")).toBe(true);
+  });
+
+  it("undoes exception edits and subject baseline edits", async () => {
+    const db = new RlsInMemoryDatabase();
+    const userA = db.asUser(USER_A);
+    const originalException = await userA.createException(USER_A, {
+      date: "2026-09-01",
+      rule_id: "bbbbbbbb-2222-4222-8222-222222222222",
+      action: "cancel",
+      payload: {},
+      note: null,
+      source: "manual",
+    });
+    const updatedException = await userA.updateException(USER_A, originalException.id, {
+      date: originalException.date,
+      rule_id: originalException.rule_id,
+      action: "room_change",
+      payload: { location: "Room 404" },
+      note: null,
+      source: "manual",
+    });
+    await userA.writeAuditLog(USER_A, "exceptions", originalException.id, {
+      date: originalException.date,
+      rule_id: originalException.rule_id,
+      action: originalException.action,
+      payload: JSON.stringify(originalException.payload),
+      note: null,
+      source: originalException.source,
+    }, {
+      date: updatedException.date,
+      rule_id: updatedException.rule_id,
+      action: updatedException.action,
+      payload: JSON.stringify(updatedException.payload),
+      note: null,
+      source: updatedException.source,
+    }, "manual");
+    const exceptionEntry = (await userA.listAuditLog(USER_A))[0];
+    if (exceptionEntry === undefined) { throw new Error("Expected exception audit entry"); }
+    await undoAuditEntry(userA, USER_A, exceptionEntry);
+    expect((await userA.listExceptions(USER_A))[0]).toMatchObject({ action: "cancel", payload: {} });
+
+    const subject = await userA.createSubject(USER_A, {
+      code: "CS307",
+      name: "Software Engineering",
+      type: "theory",
+      is_mandatory: true,
+      counts_as: 1,
+      color: "sky",
+      teachers: [],
+      baseline_held: 2,
+      baseline_attended: 1,
+    });
+    const subjectInput: SubjectMutationInput = {
+      code: subject.code,
+      name: subject.name,
+      type: subject.type,
+      is_mandatory: subject.is_mandatory,
+      counts_as: subject.counts_as,
+      color: "sky",
+      teachers: [],
+      baseline_held: 2,
+      baseline_attended: 1,
+    };
+    await userA.updateSubject(USER_A, subject.id, { ...subjectInput, baseline_held: 5, baseline_attended: 4 });
+    await userA.writeAuditLog(USER_A, "subjects", subject.id, subjectInput, {
+      ...subjectInput,
+      baseline_held: 5,
+      baseline_attended: 4,
+    }, "manual");
+    const auditEntries = await userA.listAuditLog(USER_A);
+    const subjectEntry = auditEntries[1];
+    if (subjectEntry === undefined) { throw new Error("Expected subject audit entry"); }
+    await undoAuditEntry(userA, USER_A, subjectEntry);
+    expect((await userA.listSubjectsWithTeachers(USER_A))[0]).toMatchObject({ baseline_held: 2, baseline_attended: 1 });
   });
 
   it("writes audit entries and undoes a calendar update", async () => {
