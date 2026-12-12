@@ -140,12 +140,14 @@ function CalendarImportPage(): ReactElement {
         keys.add(key);
         return true;
       });
-      const eventResults = await Promise.allSettled(pendingInputs.map((input) => createEvent.mutateAsync(input)));
-      for (const result of eventResults) {
-        if (result.status === "fulfilled") { eventIds.push(result.value.id); }
+      let eventWrites: Promise<unknown> = Promise.resolve();
+      for (const input of pendingInputs) {
+        eventWrites = eventWrites.then(() => createEvent.mutateAsync(input)).then((created) => {
+          eventIds.push(created.id);
+          return created;
+        });
       }
-      const failedEvent = eventResults.find((result) => result.status === "rejected");
-      if (failedEvent !== undefined) { throw failedEvent.reason; }
+      await eventWrites;
       await backend.writeAuditLog(ownerId, "calendar_pdf_import", crypto.randomUUID(), null, {
         counts: { events: eventIds.length },
         item_ids: { event_ids: eventIds },

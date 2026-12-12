@@ -29,6 +29,8 @@ import type {
 
   ClassInstance,
 
+  Exception,
+
 
 
 
@@ -2312,11 +2314,12 @@ export function createSupabaseAttendBackend(client: SupabaseClient): AttendBacke
 
 
 
-      const { data: oldData } = await client
+      const { data: oldData, error: oldError } = await client
         .from("calendar_events")
         .select("id, user_id, type, title, start_date, end_date, end_tbd, suppress_classes, scope, scope_target, created_at, updated_at")
         .eq("id", eventId).eq("user_id", userId)
         .maybeSingle();
+      if (oldError !== null) { throw new Error("Failed to load calendar event: " + oldError.message); }
       const oldEvent = oldData === null ? null : CalendarEventSchema.parse(oldData);
 
       const { data, error } = await client
@@ -2398,7 +2401,8 @@ export function createSupabaseAttendBackend(client: SupabaseClient): AttendBacke
 
 
 
-      const { data: oldData } = await client.from("calendar_events").select("id, user_id, type, title, start_date, end_date, end_tbd, suppress_classes, scope, scope_target, created_at, updated_at").eq("id", eventId).eq("user_id", userId).maybeSingle();
+      const { data: oldData, error: oldError } = await client.from("calendar_events").select("id, user_id, type, title, start_date, end_date, end_tbd, suppress_classes, scope, scope_target, created_at, updated_at").eq("id", eventId).eq("user_id", userId).maybeSingle();
+      if (oldError !== null) { throw new Error("Failed to load calendar event: " + oldError.message); }
       const oldEvent = oldData === null ? null : CalendarEventSchema.parse(oldData);
 
       const { error } = await client.from("calendar_events").delete().eq("id", eventId).eq("user_id", userId);
@@ -2536,11 +2540,12 @@ export function createSupabaseAttendBackend(client: SupabaseClient): AttendBacke
 
 
       validateExceptionInput(input);
-      const { data: oldData } = await client
+      const { data: oldData, error: oldError } = await client
         .from("exceptions")
         .select("id, user_id, date, rule_id, action, payload, note, source, created_at")
         .eq("id", exceptionId).eq("user_id", userId)
         .maybeSingle();
+      if (oldError !== null) { throw new Error("Failed to load exception: " + oldError.message); }
       const oldException = oldData === null ? null : ExceptionSchema.parse(oldData);
 
       const { data, error } = await client
@@ -2614,7 +2619,8 @@ export function createSupabaseAttendBackend(client: SupabaseClient): AttendBacke
 
 
 
-      const { data: oldData } = await client.from("exceptions").select("id, user_id, date, rule_id, action, payload, note, source, created_at").eq("id", exceptionId).eq("user_id", userId).maybeSingle();
+      const { data: oldData, error: oldError } = await client.from("exceptions").select("id, user_id, date, rule_id, action, payload, note, source, created_at").eq("id", exceptionId).eq("user_id", userId).maybeSingle();
+      if (oldError !== null) { throw new Error("Failed to load exception: " + oldError.message); }
       const oldException = oldData === null ? null : ExceptionSchema.parse(oldData);
 
       const { error } = await client.from("exceptions").delete().eq("id", exceptionId).eq("user_id", userId);
@@ -2860,7 +2866,7 @@ export function syncWindowInstances(
 
 
 
-    readonly rulesOverride?: ReadonlyArray<TimetableRule>;
+    readonly refreshAfterPending?: boolean;
 
 
 
@@ -2880,7 +2886,14 @@ export function syncWindowInstances(
 
 
 
-  if (existingPromise !== undefined && params.rulesOverride === undefined) {
+  if (existingPromise !== undefined && params.refreshAfterPending === true) {
+    return existingPromise.catch(() => []).then(() => syncWindowInstances(backend, {
+      ...params,
+      refreshAfterPending: false,
+    }));
+  }
+
+  if (existingPromise !== undefined) {
 
 
 
@@ -2897,7 +2910,7 @@ export function syncWindowInstances(
 
 
   const runSync = async (): Promise<ReadonlyArray<NewClassInstance>> => {
-    const rules = params.rulesOverride ?? (await backend.listTimetableRules(params.userId));
+    const rules = await backend.listTimetableRules(params.userId);
     const planned = planWindowInstances({
       userId: params.userId,
       rules,
@@ -2927,31 +2940,49 @@ export function syncWindowInstances(
     const bounds = getTwoWeekWindowBounds(params.todayKolkata, params.semStart, params.semEnd);
     const desiredKeys = new Set(upsertable.map((instance) => instanceKey(instance)));
     const exceptionUpdates: Array<Promise<ClassInstance>> = [];
+    const pastExceptionGroups = new Map<string, { readonly original: ClassInstance; readonly exceptions: Array<Exception> }>();
     for (const exception of activeExceptions) {
       if (exception.action === "extra") { continue; }
       const original = existingInstances.find((instance) =>
-        instance.date === exception.date &&
         instance.rule_id === exception.rule_id &&
         instance.status === "pending" &&
-        !isFuturePendingInstance(instance, nowParts)
+        !isFuturePendingInstance(instance, nowParts) &&
+        (instance.date === exception.date || (instance.source === "moved" && activeExceptions.some((moveException) =>
+          moveException.action === "move" &&
+          moveException.date === exception.date &&
+          moveException.rule_id === exception.rule_id &&
+          moveException.payload.date === instance.date
+        )))
       );
       if (original === undefined) { continue; }
-      if (exception.action === "cancel") {
+      const group = pastExceptionGroups.get(original.id);
+      if (group === undefined) {
+        pastExceptionGroups.set(original.id, { original, exceptions: [exception] });
+      } else {
+        group.exceptions.push(exception);
+      }
+    }
+    for (const group of pastExceptionGroups.values()) {
+      const original = group.original;
+      if (group.exceptions.some((exception) => exception.action === "cancel")) {
         exceptionUpdates.push(backend.updateInstanceStatus(params.userId, original.id, "cancelled"));
         continue;
       }
+      const originalDate = group.exceptions.find((exception) =>
+        exception.action === "move" && exception.payload.date === original.date
+      )?.date ?? original.date;
       const resolvedOriginal = applyExceptionsToPlanned([{
         user_id: original.user_id,
         rule_id: original.rule_id,
         subject_id: original.subject_id,
-        date: original.date,
+        date: originalDate,
         start_time: original.start_time,
         end_time: original.end_time,
         location: original.location,
         teachers: original.teachers,
         status: original.status,
         source: original.source,
-      }], [exception], rules)[0];
+      }], group.exceptions, rules)[0];
       if (resolvedOriginal !== undefined) {
         exceptionUpdates.push(backend.updatePendingInstance(params.userId, original.id, resolvedOriginal));
       }
@@ -2978,6 +3009,19 @@ export function syncWindowInstances(
         if (!isFuturePendingInstance(instance, nowParts)) { return false; }
         const insideWindow = bounds !== null && instance.date >= bounds.windowStart && instance.date <= bounds.windowEnd;
         if (!insideWindow && instance.source === "rule") { return false; }
+        const backingMove = instance.source === "moved" ? activeExceptions.find((exception) =>
+          exception.action === "move" &&
+          exception.rule_id === instance.rule_id &&
+          exception.payload.date === instance.date
+        ) : undefined;
+        const moveCancelled = backingMove !== undefined && activeExceptions.some((exception) =>
+          exception.action === "cancel" &&
+          exception.rule_id === backingMove.rule_id &&
+          exception.date === backingMove.date
+        );
+        if (backingMove !== undefined && !moveCancelled && !isInstanceSuppressedByCalendar(calendarEvents, instance, subjects)) {
+          return false;
+        }
         const key = instanceKey(instance);
         return !desiredKeys.has(key);
       })
@@ -3011,15 +3055,7 @@ export function syncWindowInstances(
 
 
 
-  if (params.rulesOverride === undefined) {
-
-
-
-    inFlightWindowSyncs.set(dedupeKey, promise);
-
-
-
-  }
+  inFlightWindowSyncs.set(dedupeKey, promise);
 
 
 
@@ -3152,7 +3188,7 @@ export async function createTimetableRuleAndSync(
 
 
 
-    rulesOverride: [...existingRules, created],
+    refreshAfterPending: true,
 
 
 
@@ -3289,7 +3325,6 @@ export async function updateTimetableRuleAndSync(
 
 
 
-  const nextRules = existingRules.map((rule) => (rule.id === params.ruleId ? updated : rule));
 
 
 
@@ -3318,7 +3353,7 @@ export async function updateTimetableRuleAndSync(
 
 
 
-    rulesOverride: nextRules,
+    refreshAfterPending: true,
 
 
 
@@ -3543,7 +3578,7 @@ export async function changeSectionWithBaselines(
     const statuses = instances
       .filter((instance) =>
         instance.subject_id === subject.id &&
-        (profile.tracking_start_date === null || instance.date >= profile.tracking_start_date) &&
+        (previousTrackingStart === null || instance.date >= previousTrackingStart) &&
         instance.date < params.trackingStartDate
       )
       .map((instance) => instance.status);

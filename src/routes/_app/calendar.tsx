@@ -264,6 +264,7 @@ function CalendarPage(): ReactElement {
       if (ownerId.length === 0) {
         return;
       }
+        const wasEditing = editingEventId !== null;
         if (editingEventId === null) {
           await createEventMutation.mutateAsync(input);
         } else {
@@ -272,7 +273,7 @@ function CalendarPage(): ReactElement {
         setCreateDraft(blankEventDraft(today));
         setEditingEventId(null);
         setCreateOpen(false);
-        toast.success(editingEventId === null ? "Event created" : "Event updated");
+        toast.success(wasEditing ? "Event updated" : "Event created");
     } catch (error) {
       toast.error(formatError(error instanceof Error ? error : { message: String(error) }));
     }
@@ -554,20 +555,19 @@ function CalendarPage(): ReactElement {
                       <span className={cn("text-xs border rounded-full px-2 py-0.5", statusChipClass(instance.status))}>
                         {instance.status}
                       </span>
-                      {instance.status === "pending" && (
-                        <div className="flex gap-1">
-                          {ATTENDANCE_ACTIONS.map((status) => (
-                            <Button
-                              key={status}
-                              type="button"
-                              size="sm"
-                              onClick={() => { void handleMarkAttendance(instance.id, status); }}
-                            >
-                              {status.charAt(0).toUpperCase() + status.slice(1)}
-                            </Button>
-                          ))}
-                        </div>
-                      )}
+                      <div className="flex gap-1">
+                        {ATTENDANCE_ACTIONS.map((status) => (
+                          <Button
+                            key={status}
+                            type="button"
+                            size="sm"
+                            disabled={markAttendanceMutation.isPending || instance.status === status}
+                            onClick={() => { void handleMarkAttendance(instance.id, status); }}
+                          >
+                            {status.charAt(0).toUpperCase() + status.slice(1)}
+                          </Button>
+                        ))}
+                      </div>
                     </div>
                   );
                 })

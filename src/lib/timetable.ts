@@ -658,11 +658,24 @@ export function applyExceptionsToPlanned(
 
   for (const exception of exceptions) {
 
-    const matchingIndex = result.findIndex(
+    let matchingIndex = result.findIndex(
 
       (instance) => instance.date === exception.date && instance.rule_id === exception.rule_id
 
     );
+
+    if (matchingIndex === -1 && exception.action !== "extra") {
+      matchingIndex = result.findIndex((instance) =>
+        instance.rule_id === exception.rule_id &&
+        instance.source === "moved" &&
+        exceptions.some((moveException) =>
+          moveException.action === "move" &&
+          moveException.date === exception.date &&
+          moveException.rule_id === exception.rule_id &&
+          moveException.payload.date === instance.date
+        )
+      );
+    }
 
 
 

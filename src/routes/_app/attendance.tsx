@@ -29,10 +29,11 @@ function AttendancePage(): ReactElement {
   const dangerMargin = profile?.danger_margin ?? 2;
   const subjects = subjectsQuery.data ?? [];
   const instances = instancesQuery.data ?? [];
+  const trackingStart = profile?.tracking_start_date ?? profile?.sem_start ?? null;
 
   const statusesBySubject = new Map<string, Array<AttendanceStatus>>();
   for (const instance of instances) {
-    if (profile?.tracking_start_date !== null && profile?.tracking_start_date !== undefined && instance.date < profile.tracking_start_date) {
+    if (trackingStart !== null && instance.date < trackingStart) {
       continue;
     }
     const existing = statusesBySubject.get(instance.subject_id) ?? [];

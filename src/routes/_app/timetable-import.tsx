@@ -161,9 +161,9 @@ function TimetableImportPage(): ReactElement {
       const subjectIds = new Map(existingSubjects.map((subject) => [subject.code.trim().toLowerCase(), subject.id]));
       const subjectIdsCreated: Array<string> = [];
       const subjectsToCreate = validated.subjects.filter((subject) => !subjectIds.has(subject.code.trim().toLowerCase()));
-      const subjectResults = await Promise.allSettled(subjectsToCreate.map(async (subject) => ({
-        subject,
-        created: await createSubject.mutateAsync({
+      let subjectWrites: Promise<unknown> = Promise.resolve();
+      for (const subject of subjectsToCreate) {
+        subjectWrites = subjectWrites.then(() => createSubject.mutateAsync({
             code: subject.code.trim(),
             name: subject.name.trim(),
             type: subject.type,
@@ -171,16 +171,13 @@ function TimetableImportPage(): ReactElement {
             is_mandatory: true,
             counts_as: subject.counts_as,
             color: "sky",
-        }),
-      })));
-      for (const result of subjectResults) {
-        if (result.status === "fulfilled") {
-          subjectIds.set(result.value.subject.code.trim().toLowerCase(), result.value.created.id);
-          subjectIdsCreated.push(result.value.created.id);
-        }
+        })).then((created) => {
+          subjectIds.set(subject.code.trim().toLowerCase(), created.id);
+          subjectIdsCreated.push(created.id);
+          return created;
+        });
       }
-      const failedSubject = subjectResults.find((result) => result.status === "rejected");
-      if (failedSubject !== undefined) { throw failedSubject.reason; }
+      await subjectWrites;
       const existingRules = await backend.listTimetableRules(ownerId);
       const ruleKeys = new Set(existingRules.map((rule) => [
         rule.subject_id,
@@ -217,12 +214,14 @@ function TimetableImportPage(): ReactElement {
           valid_to: semEnd,
         }];
       });
-      const ruleResults = await Promise.allSettled(pendingRules.map((input) => createRule.mutateAsync(input)));
-      for (const result of ruleResults) {
-        if (result.status === "fulfilled") { ruleIds.push(result.value.id); }
+      let ruleWrites: Promise<unknown> = Promise.resolve();
+      for (const input of pendingRules) {
+        ruleWrites = ruleWrites.then(() => createRule.mutateAsync(input)).then((created) => {
+          ruleIds.push(created.id);
+          return created;
+        });
       }
-      const failedRule = ruleResults.find((result) => result.status === "rejected");
-      if (failedRule !== undefined) { throw failedRule.reason; }
+      await ruleWrites;
       await backend.writeAuditLog(ownerId, "timetable_image_import", crypto.randomUUID(), null, {
         counts: { subjects: subjectIdsCreated.length, rules: ruleIds.length },
         item_ids: { subject_ids: subjectIdsCreated, rule_ids: ruleIds },

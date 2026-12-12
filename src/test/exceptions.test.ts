@@ -86,4 +86,20 @@ describe("schedule exception actions", () => {
     expect(applyExceptionsToPlanned([planned], [exception("teacher_change", { teachers: ["Dr. Menon"] })], [rule]))
       .toMatchObject([{ location: "Room 101", teachers: ["Dr. Menon"] }]);
   });
+
+  it("composes moves with room, teacher, and cancellation exceptions regardless of order", () => {
+    const move = exception("move", { date: "2026-09-03", start_time: "11:00", end_time: "12:00" });
+    const resolved = applyExceptionsToPlanned([planned], [
+      move,
+      exception("room_change", { location: "Room 404" }),
+      exception("teacher_change", { teachers: ["Dr. Menon"] }),
+    ], [rule]);
+    expect(resolved).toMatchObject([{
+      date: "2026-09-03",
+      location: "Room 404",
+      teachers: ["Dr. Menon"],
+      source: "moved",
+    }]);
+    expect(applyExceptionsToPlanned([planned], [move, exception("cancel", {})], [rule])).toEqual([]);
+  });
 });

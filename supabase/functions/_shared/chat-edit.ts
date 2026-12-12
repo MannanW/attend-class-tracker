@@ -614,9 +614,28 @@ export function normalizeChatProposal(raw: unknown, context: ChatStudentContext)
   if (rawActions.length > 25) {
     warnings.push("Only the first 25 actions were kept.");
   }
+  let effectiveRules = [...context.timetable_rules];
+  const attendanceTargets = new Set<string>();
   rawActions.slice(0, 25).forEach((action, index) => {
     try {
-      actions.push(normalizeAction(action, context));
+      const normalized = normalizeAction(action, context);
+      if (normalized.type === "mark_attendance") {
+        if (attendanceTargets.has(normalized.instance_id)) {
+          throw new Error("Conflicting attendance actions target the same class.");
+        }
+        attendanceTargets.add(normalized.instance_id);
+      }
+      if (normalized.type === "create_timetable_rule" || normalized.type === "update_timetable_rule") {
+        const ruleId = normalized.type === "update_timetable_rule" ? normalized.rule_id : null;
+        const conflict = effectiveRules.find((rule) => rule.id !== ruleId && rulesOverlap(normalized.input, rule));
+        if (conflict !== undefined) {
+          throw new Error(`Timetable rule overlaps another proposed rule on weekday ${conflict.day_of_week}.`);
+        }
+        effectiveRules = normalized.type === "create_timetable_rule"
+          ? [...effectiveRules, { ...normalized.input, id: `proposed-${index}` }]
+          : effectiveRules.map((rule) => rule.id === ruleId ? { ...normalized.input, id: rule.id } : rule);
+      }
+      actions.push(normalized);
     } catch (error) {
       warnings.push(`Action ${index + 1}: ${error instanceof Error ? error.message : "Invalid action."}`);
     }

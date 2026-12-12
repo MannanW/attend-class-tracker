@@ -200,10 +200,15 @@ export async function applyChatProposal(params: {
   readonly semEnd: string | null;
   readonly nowParts: KolkataNowParts;
 }): Promise<void> {
+  const savedProposals = await params.backend.listPendingChanges(params.userId);
+  if (!savedProposals.some((proposal) => proposal.id === params.pending.id)) {
+    throw new Error("This proposal was already resolved. Refresh and generate a fresh one.");
+  }
   const validated = normalizeChatProposal(params.pending.proposal, params.context);
   if (validated.actions.length !== params.pending.proposal.actions.length) {
     throw new Error("Your schedule changed since this proposal was created. Discard it and generate a fresh one.");
   }
+  let attempted = false;
   let completed = 0;
   try {
     const applyNext = async (index: number): Promise<void> => {
@@ -211,6 +216,7 @@ export async function applyChatProposal(params: {
       if (action === undefined) {
         return;
       }
+      attempted = true;
       switch (action.type) {
         case "mark_attendance": {
           const previous = params.context.class_instances.find((instance) => instance.id === action.instance_id);
@@ -284,11 +290,25 @@ export async function applyChatProposal(params: {
       semEnd: params.semEnd,
       todayKolkata: params.nowParts.date,
       nowParts: params.nowParts,
+      refreshAfterPending: true,
     });
     await params.backend.deletePendingChange(params.userId, params.pending.id);
   } catch (error) {
     const message = error instanceof Error ? error.message : "Unknown apply error.";
-    throw new Error(`Stopped after ${completed} of ${validated.actions.length} actions fully completed. Refresh before retrying; writes from completed or interrupted steps may already exist. ${message}`, { cause: error });
+    let cleanupFailed = false;
+    if (attempted) {
+      try {
+        await params.backend.deletePendingChange(params.userId, params.pending.id);
+      } catch {
+        cleanupFailed = true;
+      }
+    }
+    const recovery = attempted
+      ? cleanupFailed
+        ? "Do not confirm this proposal again. Discard it, review Audit History, and generate a fresh proposal for remaining changes."
+        : "The proposal was cleared to prevent duplicate writes. Review Audit History and generate a fresh proposal for remaining changes."
+      : "No actions were started. Discard this proposal and generate a fresh one.";
+    throw new Error(`Stopped after ${completed} of ${validated.actions.length} actions fully completed. Writes from completed or interrupted steps may already exist. ${recovery} ${message}`, { cause: error });
   }
 }
 

@@ -26,6 +26,7 @@ import type {
   AuditLogEntry,
   CalendarEvent,
   CalendarEventMutationInput,
+  Exception,
   ExceptionMutationInput,
   ExceptionSchema,
   TimetableRule,
@@ -54,6 +55,10 @@ class RlsInMemoryDatabase {
 
   public stagePendingChange(pending: PendingChange): void {
     this.pendingChanges.set(pending.id, pending);
+  }
+
+  public stageProfile(profile: Profile): void {
+    this.profiles.set(profile.id, profile);
   }
 
   public asUser(authUserId: string): AttendBackend {
@@ -536,6 +541,62 @@ describe("Window generation idempotency, rule edit/delete, and RLS isolation", (
     expect(generated.map((item) => item.date)).toEqual(["2026-09-01", "2026-09-08"]);
   });
 
+  it("queues a fresh mutation sync behind a stale in-flight window sync", async () => {
+    const db = new RlsInMemoryDatabase();
+    const userA = db.asUser(USER_A);
+    const subject = await userA.createSubject(USER_A, {
+      code: "CS302",
+      name: "Computer Networks",
+      type: "theory",
+      is_mandatory: true,
+      counts_as: 1,
+      color: "sky",
+      teachers: [],
+    });
+    await userA.insertTimetableRule(USER_A, {
+      subject_id: subject.id,
+      day_of_week: 2,
+      start_time: "09:00:00",
+      end_time: "10:00:00",
+      location: "Room 302",
+      teachers: [],
+      recurrence: "every_week",
+      anchor_week_start: "2026-08-31",
+      valid_from: "2026-08-31",
+      valid_to: null,
+    });
+    let releaseExceptions: (value: ReadonlyArray<Exception>) => void = () => { throw new Error("Exception read was not started"); };
+    let notifyRead: () => void = () => { throw new Error("Exception read was not started"); };
+    let blockFirstRead = true;
+    const readStarted = new Promise<void>((resolve) => { notifyRead = resolve; });
+    const blockedExceptions = new Promise<ReadonlyArray<Exception>>((resolve) => { releaseExceptions = resolve; });
+    const blockingBackend: AttendBackend = {
+      ...userA,
+      listExceptions: (userId) => {
+        if (!blockFirstRead) { return userA.listExceptions(userId); }
+        blockFirstRead = false;
+        notifyRead();
+        return blockedExceptions;
+      },
+    };
+    const params = { userId: USER_A, semStart: "2026-08-31", semEnd: null, todayKolkata: "2026-09-01" };
+    const initialSync = syncWindowInstances(blockingBackend, params);
+    await readStarted;
+    await userA.createException(USER_A, {
+      date: "2026-09-01",
+      rule_id: (await userA.listTimetableRules(USER_A))[0]?.id ?? null,
+      action: "cancel",
+      payload: {},
+      note: null,
+      source: "manual",
+    });
+    const refreshedSync = syncWindowInstances(blockingBackend, { ...params, refreshAfterPending: true });
+    releaseExceptions([]);
+    await Promise.all([initialSync, refreshedSync]);
+    expect((await userA.listClassInstances(USER_A)).find((instance) => instance.date === "2026-09-01")?.status)
+      .toBe("cancelled");
+  });
+
   it("removes only future pending instances on rule edit and deletion while preserving past and marked rows", async () => {
     const db = new RlsInMemoryDatabase();
     const userA = db.asUser(USER_A);
@@ -701,6 +762,22 @@ describe("Window generation idempotency, rule edit/delete, and RLS isolation", (
       note: null,
       source: "manual",
     });
+    await userA.createException(USER_A, {
+      date: past.date,
+      rule_id: rule.id,
+      action: "room_change",
+      payload: { location: "Room 505" },
+      note: null,
+      source: "manual",
+    });
+    await userA.createException(USER_A, {
+      date: past.date,
+      rule_id: rule.id,
+      action: "teacher_change",
+      payload: { teachers: ["Dr. Past"] },
+      note: null,
+      source: "manual",
+    });
     const roomException = await userA.createException(USER_A, {
       date: future.date,
       rule_id: rule.id,
@@ -732,6 +809,8 @@ describe("Window generation idempotency, rule edit/delete, and RLS isolation", (
       end_time: "12:00:00",
       status: "pending",
       source: "moved",
+      location: "Room 505",
+      teachers: ["Dr. Past"],
     });
     expect(updated.find((item) => item.date === future.date)).toMatchObject({
       date: "2026-09-08",
@@ -861,7 +940,68 @@ describe("Window generation idempotency, rule edit/delete, and RLS isolation", (
     expect(remaining.some((instance) => instance.date === exception.date)).toBe(false);
   });
 
-  it("pre-fills section-change baselines only from tracked classes before the new start", async () => {
+  it("keeps an actively moved future instance after its original date leaves the rolling window", async () => {
+    const db = new RlsInMemoryDatabase();
+    const userA = db.asUser(USER_A);
+    const subject = await userA.createSubject(USER_A, {
+      code: "CS307",
+      name: "Distributed Systems",
+      type: "theory",
+      is_mandatory: true,
+      counts_as: 1,
+      color: "sky",
+      teachers: [],
+    });
+    const rule = await userA.insertTimetableRule(USER_A, {
+      subject_id: subject.id,
+      day_of_week: 2,
+      start_time: "09:00:00",
+      end_time: "10:00:00",
+      location: "Room 101",
+      teachers: [],
+      recurrence: "every_week",
+      anchor_week_start: "2026-08-31",
+      valid_from: "2026-08-31",
+      valid_to: null,
+    });
+    await syncWindowInstances(userA, {
+      userId: USER_A,
+      semStart: "2026-08-31",
+      semEnd: null,
+      todayKolkata: "2026-09-01",
+    });
+    const original = (await userA.listClassInstances(USER_A)).find((instance) => instance.date === "2026-09-01");
+    if (original === undefined) { throw new Error("Expected original class"); }
+    await userA.createException(USER_A, {
+      date: original.date,
+      rule_id: rule.id,
+      action: "move",
+      payload: { date: "2026-10-07", start_time: "11:00", end_time: "12:00" },
+      note: null,
+      source: "manual",
+    });
+    await syncWindowInstances(userA, {
+      userId: USER_A,
+      semStart: "2026-08-31",
+      semEnd: null,
+      todayKolkata: "2026-09-01",
+      nowParts: { date: "2026-09-02", time: "10:00:00" },
+    });
+    await syncWindowInstances(userA, {
+      userId: USER_A,
+      semStart: "2026-08-31",
+      semEnd: null,
+      todayKolkata: "2026-09-15",
+      nowParts: { date: "2026-09-15", time: "10:00:00" },
+    });
+    expect((await userA.listClassInstances(USER_A)).find((instance) => instance.id === original.id)).toMatchObject({
+      date: "2026-10-07",
+      source: "moved",
+      status: "pending",
+    });
+  });
+
+  it("pre-fills legacy section-change baselines from semester start, excluding earlier classes", async () => {
     const db = new RlsInMemoryDatabase();
     const userA = db.asUser(USER_A);
     await userA.saveOnboarding(USER_A, "student", {
@@ -872,6 +1012,9 @@ describe("Window generation idempotency, rule edit/delete, and RLS isolation", (
       sem_end: null,
       tracking_start_date: "2026-08-31",
     });
+    const legacyProfile = await userA.getProfile(USER_A);
+    if (legacyProfile === null) { throw new Error("Expected profile"); }
+    db.stageProfile({ ...legacyProfile, tracking_start_date: null });
     const subject = await userA.createSubject(USER_A, {
       code: "CS304",
       name: "Software Engineering",
@@ -1037,7 +1180,7 @@ describe("Window generation idempotency, rule edit/delete, and RLS isolation", (
 });
 
 describe("Phase 4 chat proposal lifecycle", () => {
-  it("confirm applies attendance with a chat audit and discard clears only the pending row", async () => {
+  it("confirm, discard, and partial failure protect the pending proposal lifecycle", async () => {
     const db = new RlsInMemoryDatabase();
     const userA = db.asUser(USER_A);
     const subject = await userA.createSubject(USER_A, {
@@ -1130,6 +1273,51 @@ describe("Phase 4 chat proposal lifecycle", () => {
     expect((await userA.listClassInstances(USER_A))[0]?.status).toBe("present");
     expect(await userA.listAuditLog(USER_A)).toEqual(confirmedAudits);
     expect(await userA.listExceptions(USER_A)).toEqual([]);
+
+    const partial: PendingChange = {
+      ...pending,
+      id: "77777777-7777-4777-8777-777777777777",
+      proposal: {
+        summary: "Add a holiday and mark CS401 absent.",
+        actions: [
+          {
+            type: "create_calendar_event",
+            input: {
+              type: "holiday",
+              title: "Founders Day",
+              start_date: "2026-09-10",
+              end_date: null,
+              end_tbd: false,
+              suppress_classes: true,
+              scope: "single_day",
+              scope_target: { date: "2026-09-10" },
+            },
+          },
+          { type: "mark_attendance", instance_id: instance.id, status: "absent" },
+        ],
+        warnings: [],
+      },
+    };
+    db.stagePendingChange(partial);
+    const failingBackend: AttendBackend = {
+      ...userA,
+      updateInstanceStatus: () => Promise.reject(new Error("Simulated attendance failure")),
+    };
+    const partialParams = {
+      backend: failingBackend,
+      userId: USER_A,
+      pending: partial,
+      context,
+      semStart: "2026-08-31",
+      semEnd: null,
+      nowParts: { date: "2026-09-01", time: "10:00:00" },
+    };
+    await expect(applyChatProposal(partialParams)).rejects.toThrow("cleared to prevent duplicate writes");
+    expect(await userA.listPendingChanges(USER_A)).toEqual([]);
+    expect(await userA.listCalendarEvents(USER_A)).toHaveLength(1);
+    expect((await userA.listClassInstances(USER_A))[0]?.status).toBe("present");
+    await expect(applyChatProposal(partialParams)).rejects.toThrow("already resolved");
+    expect(await userA.listCalendarEvents(USER_A)).toHaveLength(1);
   });
 });
 

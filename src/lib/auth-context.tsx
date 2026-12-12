@@ -6,11 +6,13 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from "react";
 
 import { createSupabaseAttendBackend } from "./attend-repository";
 import type { Profile } from "./domain";
+import { clearOcrDraft } from "./ocr-draft";
 import { getSupabaseBrowserClient } from "./supabase/client";
 import { isSupabaseConfigured } from "./supabase/config";
 
@@ -34,8 +36,10 @@ export function AuthProvider({ children }: { readonly children: ReactNode }): Re
   const [session, setSession] = useState<Session | null>(null);
   const [profile, setProfile] = useState<Profile | null>(null);
   const [profileError, setProfileError] = useState<string | null>(null);
+  const profileRequestId = useRef(0);
 
   const loadProfileForUser = useCallback(async (userId: string): Promise<Profile | null> => {
+    const requestId = ++profileRequestId.current;
     const client = getSupabaseBrowserClient();
     if (client === null) {
       return null;
@@ -44,9 +48,15 @@ export function AuthProvider({ children }: { readonly children: ReactNode }): Re
       setProfileError(null);
       const backend = createSupabaseAttendBackend(client);
       const loaded = await backend.getProfile(userId);
+      if (requestId !== profileRequestId.current) {
+        return null;
+      }
       setProfile(loaded);
       return loaded;
     } catch (error) {
+      if (requestId !== profileRequestId.current) {
+        return null;
+      }
       const message = error instanceof Error ? error.message : "Could not load profile.";
       setProfileError(message);
       return null;
@@ -82,6 +92,8 @@ export function AuthProvider({ children }: { readonly children: ReactNode }): Re
         return;
       }
       if (data.session === null) {
+        profileRequestId.current += 1;
+        clearOcrDraft();
         setSession(null);
         setProfile(null);
       } else {
@@ -101,6 +113,8 @@ export function AuthProvider({ children }: { readonly children: ReactNode }): Re
       }
       setSession(nextSession);
       if (nextSession === null) {
+        profileRequestId.current += 1;
+        clearOcrDraft();
         setProfile(null);
         setProfileError(null);
         setLoading(false);
@@ -120,6 +134,8 @@ export function AuthProvider({ children }: { readonly children: ReactNode }): Re
   }, [loadProfileForUser]);
 
   const signOut = useCallback(async (): Promise<void> => {
+    profileRequestId.current += 1;
+    clearOcrDraft();
     const client = getSupabaseBrowserClient();
     if (client !== null) {
       await client.auth.signOut();

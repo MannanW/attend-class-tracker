@@ -55,6 +55,7 @@ async function syncAfterMutation(
     semEnd: schedule.semEnd,
     todayKolkata: nowParts.date,
     nowParts,
+    refreshAfterPending: true,
   });
   await queryClient.invalidateQueries({ queryKey: ["class_instances", schedule.userId] });
 }

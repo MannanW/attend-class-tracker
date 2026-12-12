@@ -232,6 +232,27 @@ describe("chat proposal normalization", () => {
     }, context);
     expect(clearedLocation.actions[0]).toMatchObject({ input: { location: "" } });
   });
+
+  it("rejects conflicts between actions in the same proposal", () => {
+    const result = normalizeChatProposal({
+      summary: "Conflicting edits",
+      actions: [
+        { type: "mark_attendance", target_id: INSTANCE_ID, input: { status: "present" } },
+        { type: "mark_attendance", target_id: INSTANCE_ID, input: { status: "absent" } },
+        {
+          type: "create_timetable_rule",
+          input: { subject_id: SUBJECT_ID, day_of_week: 1, start_time: "11:00", end_time: "12:00" },
+        },
+        {
+          type: "create_timetable_rule",
+          input: { subject_id: SUBJECT_ID, day_of_week: 1, start_time: "11:30", end_time: "12:30" },
+        },
+      ],
+    }, context);
+    expect(result.actions).toHaveLength(2);
+    expect(result.warnings.join(" ")).toContain("same class");
+    expect(result.warnings.join(" ")).toContain("another proposed rule");
+  });
 });
 
 describe("chat-edit request handling", () => {
