@@ -1,8 +1,8 @@
 import type { AuthChangeEvent, Session, SupabaseClient, User } from "@supabase/supabase-js";
-import { createClient } from "@supabase/supabase-js";
 import { act, render, waitFor } from "@testing-library/react";
 import type { ReactElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { z } from "zod";
 
 import type { AuthContextValue } from "@/lib/auth-context";
 import { AuthProvider, useAuth } from "@/lib/auth-context";
@@ -12,20 +12,6 @@ import { getSupabaseBrowserClient } from "@/lib/supabase/client";
 
 const USER_A = "11111111-1111-4111-8111-111111111111";
 const USER_B = "22222222-2222-4222-8222-222222222222";
-
-const mocks = vi.hoisted(() => ({
-  getProfile: vi.fn<(userId: string) => Promise<Profile | null>>(),
-}));
-
-vi.mock("@/lib/attend-repository", async (importOriginal) => ({
-  ...await importOriginal<typeof import("@/lib/attend-repository")>(),
-  createSupabaseAttendBackend: () => ({ getProfile: mocks.getProfile }),
-}));
-
-vi.mock("@/lib/supabase/client", async (importOriginal) => ({
-  ...await importOriginal<typeof import("@/lib/supabase/client")>(),
-  getSupabaseBrowserClient: vi.fn(),
-}));
 
 let latestAuth: AuthContextValue | null = null;
 let authListener: ((event: AuthChangeEvent, session: Session | null) => void) | null = null;
@@ -66,29 +52,39 @@ function Probe(): ReactElement {
 beforeEach(() => {
   latestAuth = null;
   authListener = null;
-  client = createClient("https://attend.test", "anon-test-key", {
-    auth: { persistSession: false, autoRefreshToken: false },
-  });
-  vi.mocked(getSupabaseBrowserClient).mockReturnValue(client);
+  vi.stubEnv("VITE_SUPABASE_URL", "https://attend.test");
+  vi.stubEnv("VITE_SUPABASE_ANON_KEY", "anon-test-key");
+  const configuredClient = getSupabaseBrowserClient();
+  if (configuredClient === null) { throw new Error("Expected Supabase client"); }
+  client = configuredClient;
 });
 
 afterEach(() => {
   vi.restoreAllMocks();
-  mocks.getProfile.mockReset();
+  vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
 });
 
 describe("Auth account switching", () => {
   it("ignores stale profile reads and clears raw OCR drafts on sign-out", async () => {
     const profileA = profile(USER_A, "student-a");
     const profileB = profile(USER_B, "student-b");
-    let resolveA: ((value: Profile | null) => void) | null = null;
-    const pendingA = new Promise<Profile | null>((resolve) => { resolveA = resolve; });
-    mocks.getProfile.mockImplementation((userId) => userId === USER_A ? pendingA : Promise.resolve(profileB));
+    let resolveA: ((value: Response) => void) | null = null;
+    const pendingA = new Promise<Response>((resolve) => { resolveA = resolve; });
+    vi.stubGlobal("fetch", vi.fn<(input: RequestInfo | URL, init?: RequestInit) => Promise<Response>>()
+      .mockImplementation((input) => {
+        const url = new URL(z.string().parse(input));
+        if (url.pathname !== "/rest/v1/profiles") {
+          return Promise.resolve(Response.json({ message: "Not found" }, { status: 404 }));
+        }
+        return url.searchParams.get("id") === `eq.${USER_A}` ? pendingA : Promise.resolve(Response.json(profileB));
+      }));
     vi.spyOn(client.auth, "getSession").mockResolvedValue({ data: { session: session(USER_A) }, error: null });
     vi.spyOn(client.auth, "signOut").mockResolvedValue({ error: null });
     vi.spyOn(client.auth, "onAuthStateChange").mockImplementation((callback) => {
-      authListener = callback;
-      return { data: { subscription: { id: "test", callback, unsubscribe: vi.fn() } } };
+      const listener = (event: AuthChangeEvent, nextSession: Session | null): void => { void callback(event, nextSession); };
+      authListener = listener;
+      return { data: { subscription: { id: "test", callback: listener, unsubscribe: vi.fn<() => void>() } } };
     });
 
     render(<AuthProvider><Probe /></AuthProvider>);
@@ -100,7 +96,7 @@ describe("Auth account switching", () => {
     await waitFor(() => { expect(latestAuth?.profile?.username).toBe("student-b"); });
     await act(async () => {
       if (resolveA === null) { throw new Error("Expected pending profile read"); }
-      resolveA(profileA);
+      resolveA(Response.json(profileA));
       await pendingA;
     });
     expect(latestAuth?.profile?.username).toBe("student-b");

@@ -43,16 +43,14 @@ describe("repository audit pre-read failures", () => {
       note: null,
       source: "manual",
     } as const;
-    const mutations: ReadonlyArray<() => Promise<unknown>> = [
+    const mutations = [
       () => backend.updateCalendarEvent(USER_ID, EVENT_ID, eventInput),
       () => backend.deleteCalendarEvent(USER_ID, EVENT_ID),
       () => backend.updateException(USER_ID, EXCEPTION_ID, exceptionInput),
       () => backend.deleteException(USER_ID, EXCEPTION_ID),
     ];
 
-    for (const mutate of mutations) {
-      await expect(mutate()).rejects.toThrow("Failed to load");
-    }
+    await Promise.all(mutations.map((mutate) => expect(mutate()).rejects.toThrow("Failed to load")));
     expect(methods).toEqual(["GET", "GET", "GET", "GET"]);
     expect(fetchMock).toHaveBeenCalledTimes(4);
   });

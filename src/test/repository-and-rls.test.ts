@@ -488,6 +488,14 @@ class RlsInMemoryDatabase {
 const USER_A = "aaaaaaaa-1111-4111-8111-111111111111";
 const USER_B = "bbbbbbbb-2222-4222-8222-222222222222";
 
+function unexpectedExceptionRelease(_value: ReadonlyArray<Exception>): void {
+  throw new Error("Exception read was not started");
+}
+
+function unexpectedReadNotification(): void {
+  throw new Error("Exception read was not started");
+}
+
 describe("Window generation idempotency, rule edit/delete, and RLS isolation", () => {
   it("deduplicates concurrent window generation calls without creating duplicate instances", async () => {
     const db = new RlsInMemoryDatabase();
@@ -565,8 +573,8 @@ describe("Window generation idempotency, rule edit/delete, and RLS isolation", (
       valid_from: "2026-08-31",
       valid_to: null,
     });
-    let releaseExceptions: (value: ReadonlyArray<Exception>) => void = () => { throw new Error("Exception read was not started"); };
-    let notifyRead: () => void = () => { throw new Error("Exception read was not started"); };
+    let releaseExceptions = unexpectedExceptionRelease;
+    let notifyRead = unexpectedReadNotification;
     let blockFirstRead = true;
     const readStarted = new Promise<void>((resolve) => { notifyRead = resolve; });
     const blockedExceptions = new Promise<ReadonlyArray<Exception>>((resolve) => { releaseExceptions = resolve; });
