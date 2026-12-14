@@ -73,19 +73,19 @@ const MONTH_NAMES: ReadonlyArray<string> = [
   "December",
 ];
 
-function firstOfMonth(yearMonth: string): string {
-  return `${yearMonth}-01`;
+function firstOfMonth(dateStr: string): string {
+  return `${dateStr.slice(0, 7)}-01`;
 }
 
-function prevMonth(month: string): string {
+export function prevMonth(month: string): string {
   return firstOfMonth(addDays(month, -1));
 }
 
-function nextMonth(month: string): string {
+export function nextMonth(month: string): string {
   return firstOfMonth(addDays(month, 35));
 }
 
-function buildGrid(month: string): ReadonlyArray<string> {
+export function buildGrid(month: string): ReadonlyArray<string> {
   const first = firstOfMonth(month);
   const start = getMondayOfWeek(first);
   const grid: Array<string> = [];
